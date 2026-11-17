@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>增强声源定位 - 4MIC 上位机</title>
+<link rel="stylesheet" href="/static/styles/tokens.css">
+<link rel="stylesheet" href="/static/styles/base.css">
+<link rel="stylesheet" href="/static/styles/localize.css">
+</head>
+<body>
+<div class="lc-wrap">
+
+  <!-- 顶栏 -->
+  <header class="lc-header">
+    <div class="lc-title">
+      <h1>增强声源定位</h1>
+      <span>多说话人跟踪 · 声纹身份 · 方位聚类 · 校准</span>
+    </div>
+    <div class="lc-header-actions">
+      <span class="lc-conn-pill" id="connPill">未连接</span>
+      <a class="lc-back" href="/">&larr; 返回实时定位</a>
+    </div>
+  </header>
+
+  <!-- 主区: 雷达 + 槽位列表 -->
+  <main class="lc-main">
+    <!-- 多说话人雷达 -->
+    <section class="lc-card lc-radar-card">
+      <div class="lc-card-head">
+        <span class="lc-card-title">多说话人雷达</span>
+        <span class="lc-accent">/</span>
+        <span class="lc-card-title">方位聚类 + 声纹身份</span>
+        <span class="lc-card-sub" id="radarSub">等待启动</span>
+      </div>
+      <div class="lc-radar-stage">
+        <canvas id="lcRadar" class="lc-radar"></canvas>
+        <div class="lc-legend" id="legend"></div>
+      </div>
+      <div class="lc-hint" id="lcHint">
+        启动增强定位后, 不同方位的说话人将以不同颜色光束显示;
+        每个槽位每 2 秒解析一次声纹身份 (需已注册说话人)。
+      </div>
+    </section>
+
+    <!-- 槽位列表 -->
+    <aside class="lc-card lc-slots-card">
+      <div class="lc-card-head">
+        <span class="lc-card-title">活跃槽位</span>
+        <span class="lc-accent">/</span>
+        <span class="lc-card-title" id="slotCount">0</span>
+      </div>
+      <div class="lc-slots" id="slots">
+        <div class="lc-empty">暂无活跃说话人</div>
+      </div>
+      <!-- 环境与限制提示 -->
+      <div class="lc-env" id="envBox">
+        <div class="lc-env-row">
+          <span class="lc-env-key">声纹模型</span>
+          <span class="lc-env-val" id="envModel">未检测</span>
+        </div>
+        <div class="lc-env-row">
+          <span class="lc-env-key">数据库</span>
+          <span class="lc-env-val" id="envDb">未检测</span>
+        </div>
+        <div class="lc-env-row">
+          <span class="lc-env-key">更新频率</span>
+          <span class="lc-env-val" id="envRate">0 Hz</span>
+        </div>
+        <div class="lc-env-row">
+          <span class="lc-env-key">限制提示</span>
+          <span class="lc-env-val lc-env-warn" id="envWarn">—</span>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- 控制面板 -->
+  <section class="lc-card lc-ctrl">
+    <div class="lc-card-head">
+      <span class="lc-card-title">控制面板</span>
+      <span class="lc-card-sub">噪声过滤 / 灵敏度 / 校准 / 重置</span>
+    </div>
+    <div class="lc-ctrl-grid">
+      <!-- 启停 -->
+      <div class="lc-ctrl-item lc-toggle-wrap">
+        <span class="lc-ctrl-label">增强定位</span>
+        <label class="lc-switch">
+          <input type="checkbox" id="swEnable">
+          <span class="lc-switch-slider"></span>
+        </label>
+        <span class="lc-ctrl-state" id="enableState">关闭</span>
+      </div>
+      <!-- 噪声过滤 -->
+      <div class="lc-ctrl-item lc-toggle-wrap">
+        <span class="lc-ctrl-label">噪声过滤 (人声门控)</span>
+        <label class="lc-switch">
+          <input type="checkbox" id="swNoise" checked>
+          <span class="lc-switch-slider"></span>
+        </label>
+        <span class="lc-ctrl-state" id="noiseState">开启</span>
+      </div>
+      <!-- 灵敏度 -->
+      <div class="lc-ctrl-item lc-slider-wrap">
+        <span class="lc-ctrl-label">
+          灵敏度 (合并角 <span id="sensVal">25</span>°)
+        </span>
+        <input type="range" id="sensRange" class="lc-range"
+               min="5" max="60" step="1" value="25">
+        <span class="lc-ctrl-hint">越小越易分出多人</span>
+      </div>
+      <!-- 身份阈值 -->
+      <div class="lc-ctrl-item lc-slider-wrap">
+        <span class="lc-ctrl-label">
+          身份判定阈值 (<span id="thrVal">0.31</span>)
+        </span>
+        <input type="range" id="thrRange" class="lc-range"
+               min="0.1" max="0.6" step="0.01" value="0.31">
+        <span class="lc-ctrl-hint">余弦相似度下限</span>
+      </div>
+      <!-- 重置 -->
+      <div class="lc-ctrl-item">
+        <button class="lc-btn ghost" id="btnReset">重置可视化</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 校准测试 -->
+  <section class="lc-card lc-calib">
+    <div class="lc-card-head">
+      <span class="lc-card-title">校准与测试</span>
+      <span class="lc-accent">/</span>
+      <span class="lc-card-title">定位精度 · 多人分离 · 抗噪</span>
+      <span class="lc-card-sub" id="calibStatus">就绪</span>
+    </div>
+    <div class="lc-calib-grid">
+      <!-- 单点定位 -->
+      <div class="lc-calib-item">
+        <div class="lc-calib-head">
+          <span class="lc-calib-name">单点定位</span>
+          <span class="lc-calib-tag">精度</span>
+        </div>
+        <div class="lc-calib-desc">
+          在指定角度正对麦克风阵列持续说话约 3 秒,
+          测量方位稳定性与平均误差。
+        </div>
+        <div class="lc-calib-row">
+          <label class="lc-calib-lbl">目标角度 (°)</label>
+          <input type="number" id="spAz" class="lc-input"
+                 min="0" max="359" value="0">
+          <label class="lc-calib-lbl">时长 (s)</label>
+          <input type="number" id="spDur" class="lc-input"
+                 min="3" max="10" value="3">
+        </div>
+        <button class="lc-btn primary" id="btnSinglePoint">开始单点测试</button>
+        <div class="lc-calib-metrics" id="spMetrics"></div>
+      </div>
+
+      <!-- 多点分离 -->
+      <div class="lc-calib-item">
+        <div class="lc-calib-head">
+          <span class="lc-calib-name">多点分离</span>
+          <span class="lc-calib-tag">分离</span>
+        </div>
+        <div class="lc-calib-desc">
+          两人在不同角度 (建议相距 &gt; 60°) 交替说话约 5 秒,
+          检验能否分离出 2 个槽位。
+        </div>
+        <div class="lc-calib-row">
+          <label class="lc-calib-lbl">时长 (s)</label>
+          <input type="number" id="msDur" class="lc-input"
+                 min="3" max="10" value="5">
+        </div>
+        <button class="lc-btn primary" id="btnMultiSpeaker">开始多点测试</button>
+        <div class="lc-calib-metrics" id="msMetrics"></div>
+      </div>
+
+      <!-- 抗噪 -->
+      <div class="lc-calib-item">
+        <div class="lc-calib-head">
+          <span class="lc-calib-name">抗噪测试</span>
+          <span class="lc-calib-tag">抗噪</span>
+        </div>
+        <div class="lc-calib-desc">
+          播放电视/环境音的同时正对阵列说话约 5 秒,
+          检验人声通过率与误触发率。
+        </div>
+        <div class="lc-calib-row">
+          <label class="lc-calib-lbl">时长 (s)</label>
+          <input type="number" id="nrDur" class="lc-input"
+                 min="3" max="10" value="5">
+        </div>
+        <button class="lc-btn primary" id="btnNoiseReject">开始抗噪测试</button>
+        <div class="lc-calib-metrics" id="nrMetrics"></div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<!-- 提示 -->
+<div class="lc-toast" id="toast"></div>
+
+<script src="/static/js/localize.js"></script>
+</body>
+</html>

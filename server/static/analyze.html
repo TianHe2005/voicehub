@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>录音离线分析 - 4MIC 上位机</title>
+<link rel="stylesheet" href="/static/styles/tokens.css">
+<link rel="stylesheet" href="/static/styles/base.css">
+<link rel="stylesheet" href="/static/styles/analyze.css">
+</head>
+<body>
+<div class="az-wrap">
+
+  <!-- 顶栏 -->
+  <div class="az-header">
+    <div class="az-title">
+      <h1>录音离线分析</h1>
+      <span>降噪 · 说话人识别 · 音频分类 · 语音转写</span>
+    </div>
+    <a class="az-back" href="/">&larr; 返回实时定位</a>
+  </div>
+
+  <!-- 上传 + 选项 -->
+  <div class="az-card">
+    <div class="az-card-head">
+      <span class="az-card-title">上传录音</span>
+      <span class="az-accent">/</span>
+      <span class="az-card-title">选择处理项</span>
+      <span class="az-card-sub">支持 WAV / MP3 / FLAC</span>
+    </div>
+
+    <!-- 拖拽上传区 -->
+    <div class="drop-zone" id="dropZone">
+      <div class="dz-icon">&#128229;</div>
+      <div class="dz-text">拖拽文件到此处, 或 <strong>点击选择</strong></div>
+      <div class="dz-hint">单声道/多声道均可, 会自动下混 + 重采样到 48kHz</div>
+      <input type="file" class="dz-file" id="fileInput" accept=".wav,.mp3,.flac,.m4a,.ogg">
+    </div>
+
+    <!-- 已选文件 -->
+    <div class="picked" id="picked" style="display:none;">
+      <span class="pf-name" id="pfName"></span>
+      <span class="pf-size" id="pfSize"></span>
+      <span class="pf-clear" id="pfClear" title="移除">&times;</span>
+    </div>
+
+    <!-- 处理选项 -->
+    <div class="az-opts" style="margin-top: 18px;">
+      <label class="az-opt">
+        <input type="checkbox" id="optDenoise">
+        <span class="opt-box"></span>
+        <span class="opt-info">
+          <span class="opt-label">降噪</span>
+          <span class="opt-desc">DFSMN 语音增强</span>
+        </span>
+      </label>
+      <label class="az-opt">
+        <input type="checkbox" id="optSpeaker">
+        <span class="opt-box"></span>
+        <span class="opt-info">
+          <span class="opt-label">说话人识别</span>
+          <span class="opt-desc">CAM++ 比对已注册</span>
+        </span>
+      </label>
+      <label class="az-opt">
+        <input type="checkbox" id="optClassify">
+        <span class="opt-box"></span>
+        <span class="opt-info">
+          <span class="opt-label">音频分类</span>
+          <span class="opt-desc">CLAP 零样本</span>
+        </span>
+      </label>
+      <label class="az-opt">
+        <input type="checkbox" id="optAsr">
+        <span class="opt-box"></span>
+        <span class="opt-info">
+          <span class="opt-label">语音转写</span>
+          <span class="opt-desc">Qwen3-ASR 本地识别</span>
+        </span>
+      </label>
+    </div>
+
+    <!-- ASR 语言 (勾选转写后显示) -->
+    <div class="az-asr-lang" id="asrLangWrap" style="display:none;margin-top:10px;">
+      <label class="az-opt asr-lang-opt">
+        <span class="opt-label">转写语言</span>
+        <select id="asrLanguage" class="az-select">
+          <option value="">自动检测</option>
+          <option value="Chinese">中文</option>
+          <option value="English">英文</option>
+        </select>
+      </label>
+    </div>
+
+    <!-- 操作按钮 -->
+    <div class="az-actions">
+      <button class="az-btn primary" id="btnAnalyze" disabled>开始分析</button>
+      <button class="az-btn ghost" id="btnReset">重置</button>
+    </div>
+
+    <!-- 进度 -->
+    <div class="az-progress" id="progress">
+      <div class="az-spinner"></div>
+      <span id="progressText">分析中, 请稍候…</span>
+    </div>
+
+    <!-- 错误 -->
+    <div class="az-err" id="errBox"></div>
+  </div>
+
+  <!-- 结果区 -->
+  <div class="az-result" id="result">
+    <!-- 元信息 -->
+    <div class="az-card">
+      <div class="az-card-head">
+        <span class="az-card-title">文件信息</span>
+        <span class="az-card-sub" id="metaSub"></span>
+      </div>
+      <div class="az-meta" id="meta"></div>
+      <!-- 原始 / 降噪后音频 -->
+      <div id="audioRows"></div>
+    </div>
+
+    <!-- 降噪结果 -->
+    <div class="az-card" id="cardDenoise" style="display:none;">
+      <div class="az-card-head">
+        <span class="az-card-title">降噪结果</span>
+        <span class="az-accent">/</span>
+        <span class="az-card-title">DFSMN</span>
+      </div>
+      <div id="denoiseBody"></div>
+    </div>
+
+    <!-- 说话人结果 -->
+    <div class="az-card" id="cardSpeaker" style="display:none;">
+      <div class="az-card-head">
+        <span class="az-card-title">说话人识别</span>
+        <span class="az-accent">/</span>
+        <span class="az-card-title">CAM++</span>
+        <span class="az-card-sub" id="speakerSub"></span>
+      </div>
+      <div id="speakerBody"></div>
+    </div>
+
+    <!-- 音频分类结果 -->
+    <div class="az-card" id="cardClassify" style="display:none;">
+      <div class="az-card-head">
+        <span class="az-card-title">音频分类</span>
+        <span class="az-accent">/</span>
+        <span class="az-card-title">CLAP 零样本</span>
+        <span class="az-card-sub" id="classifySub"></span>
+      </div>
+      <div id="classifyBody"></div>
+    </div>
+
+    <!-- 语音转写结果 -->
+    <div class="az-card" id="cardAsr" style="display:none;">
+      <div class="az-card-head">
+        <span class="az-card-title">语音转写</span>
+        <span class="az-accent">/</span>
+        <span class="az-card-title">Qwen3-ASR</span>
+        <span class="az-card-sub" id="asrSub"></span>
+      </div>
+      <div id="asrBody"></div>
+    </div>
+  </div>
+
+</div>
+
+<!-- 提示 -->
+<div class="az-toast" id="toast"></div>
+
+<script src="/static/js/analyze.js"></script>
+</body>
+</html>

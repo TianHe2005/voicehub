@@ -1,0 +1,37 @@
+# 4MIC 声源定位上位机后端依赖
+fastapi>=0.110
+uvicorn[standard]>=0.27
+numpy>=1.24
+pydantic>=2.0
+
+# ---- 音频分类 (CLAP zero-shot) ----
+transformers>=4.36
+safetensors>=0.4
+librosa>=0.10
+# PyTorch (transformers 依赖; 如需 GPU 加速请自行按 CUDA 版本重装)
+torch>=2.0
+torchaudio>=2.0
+
+# ---- 说话人识别 (CAM++) ----
+modelscope>=1.39
+funasr>=1.4
+soundfile>=0.12
+scipy>=1.10
+
+# ---- 降噪 (DFSMN) ----
+speechbrain>=0.5
+
+# ---- 语音识别 (ASR: 调用本地 Qwen3-ASR 推理服务) ----
+# 后端: llama.cpp llama-server (默认 http://127.0.0.1:8080/v1),
+# 用 start_asr_server.bat 启动; 环境变量 LMSTUDIO_BASE_URL 可覆盖地址。
+# 说明: LM Studio 0.4.x 的 OpenAI 兼容 API 尚未实现音频转写端点
+# (官方 feature request #1715 仍开放), 故由 llama-server 直接加载
+# Qwen3-ASR GGUF 模型承担转写。
+requests>=2.31
+
+# ---- 音视频格式处理 (mp4 等视频提取音轨) ----
+# 需在系统 PATH 中安装 ffmpeg
+
+# ---- MySQL ----
+pymysql>=1.1
+

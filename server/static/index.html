@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>4MIC 声源定位上位机</title>
+<!-- 样式层: 令牌 / 基础 / 布局 / 组件 解耦 -->
+<link rel="stylesheet" href="/static/styles/tokens.css">
+<link rel="stylesheet" href="/static/styles/base.css">
+<link rel="stylesheet" href="/static/styles/layout.css">
+<link rel="stylesheet" href="/static/styles/components.css">
+</head>
+<body>
+<div class="app">
+
+  <!-- 顶栏 -->
+  <header>
+    <div class="brand">
+      <div class="brand-mark"></div>
+      <div class="brand-text">
+        <span class="brand-title">4MIC 声源定位上位机</span>
+        <span class="brand-sub">GCC-PHAT · DOA · ESP32-S3</span>
+      </div>
+    </div>
+    <a href="/square4" style="color:var(--amber-bright);text-decoration:none;font-size:13px;padding:8px 14px;border:1px solid var(--amber-deep);border-radius:8px;background:linear-gradient(180deg,rgba(255,180,84,0.10),rgba(255,180,84,0.02));margin-right:10px;">方形4麦 &rarr;</a>
+    <a href="/localize7" style="color:var(--amber-bright);text-decoration:none;font-size:13px;padding:8px 14px;border:1px solid var(--amber-deep);border-radius:8px;background:linear-gradient(180deg,rgba(255,180,84,0.10),rgba(255,180,84,0.02));margin-right:10px;">7麦定位 &rarr;</a>
+    <a href="/localize" style="color:var(--amber-bright);text-decoration:none;font-size:13px;padding:8px 14px;border:1px solid var(--amber-deep);border-radius:8px;background:linear-gradient(180deg,rgba(255,180,84,0.10),rgba(255,180,84,0.02));margin-right:10px;">增强定位 &rarr;</a>
+    <a href="/analyze" style="color:var(--text-dim);text-decoration:none;font-size:13px;padding:8px 14px;border:1px solid var(--border-bright);border-radius:8px;background:var(--panel);margin-right:10px;">录音离线分析 &rarr;</a>
+    <div class="status-badge" id="statusBadge">
+      <span class="status-dot"></span>
+      <span id="statusText">未连接</span>
+    </div>
+  </header>
+
+  <!-- 左栏: 连接 + 电平 -->
+  <aside class="left">
+    <section class="panel">
+      <div class="panel-head"><span class="panel-title">连接 <span class="accent">/</span> 设备</span></div>
+      <div class="panel-body">
+        <div class="field">
+          <label>ESP32 IP 地址</label>
+          <input class="input" id="host" placeholder="192.168.1.100">
+        </div>
+        <div class="row">
+          <div class="field" style="flex:0 0 90px">
+            <label>端口</label>
+            <input class="input" id="port" type="number" value="8888">
+          </div>
+          <div class="field">
+            <label>窗口帧数</label>
+            <input class="input" id="win" type="number" value="4" min="2" max="16">
+          </div>
+        </div>
+        <div class="btn-group" style="margin-bottom: 10px;">
+          <button class="btn primary" id="btnConnect">连接</button>
+          <button class="btn danger" id="btnDisconnect" disabled>断开</button>
+        </div>
+        <button class="btn ghost" id="btnScan" style="width:100%;">扫描局域网设备</button>
+        <div class="scan-list" id="scanList" style="display:none;"></div>
+        <div class="hint">阵列: R=0.040m · 48kHz · 16bit · 4ch<br>定位: GCC-PHAT + atan2 DOA</div>
+      </div>
+    </section>
+
+    <!-- 录制面板 -->
+    <section class="panel">
+      <div class="panel-head"><span class="panel-title">录制 <span class="accent">/</span> WAV</span></div>
+      <div class="panel-body">
+        <div class="btn-group" style="margin-bottom: 10px;">
+          <button class="btn rec-start" id="btnRecStart">● 开始</button>
+          <button class="btn danger" id="btnRecStop" disabled>停止</button>
+        </div>
+        <div class="rec-status" id="recStatus"><span class="rec-idle">就绪 (4通道合成)</span></div>
+
+        <div style="margin: 12px 0 6px; font-size: 12px; opacity: .75; letter-spacing:.5px;">4 麦克风独立录制 (单声道 × 4)</div>
+        <div class="btn-group" style="margin-bottom: 10px;">
+          <button class="btn rec-start" id="btnMultiStart">● 4麦独立</button>
+          <button class="btn danger" id="btnMultiStop" disabled>停止</button>
+        </div>
+        <div class="rec-status" id="multiStatus"><span class="rec-idle">就绪 (MIC1-4 分轨)</span></div>
+
+        <button class="btn ghost" id="btnRecRefresh" style="width:100%; margin-top:8px;">刷新列表</button>
+        <div class="rec-list" id="recList"></div>
+      </div>
+    </section>
+
+    <!-- 降噪 / 工作流面板 -->
+    <section class="panel denoise-card">
+      <div class="panel-head"><span class="panel-title">降噪 <span class="accent">/</span> 工作流</span></div>
+      <div class="panel-body">
+        <!-- 工作流模式选择 -->
+        <div class="dn-modes">
+          <label class="dn-mode">
+            <input type="radio" name="denoiseMode" value="off" checked>
+            <span class="dn-mode-label">关闭</span>
+          </label>
+          <label class="dn-mode">
+            <input type="radio" name="denoiseMode" value="sequential">
+            <span class="dn-mode-label">先降噪</span>
+          </label>
+          <label class="dn-mode">
+            <input type="radio" name="denoiseMode" value="parallel">
+            <span class="dn-mode-label">并行</span>
+          </label>
+        </div>
+
+        <!-- 状态 -->
+        <div class="classifier-status" id="denoiseStatus">
+          <span class="cs-dot"></span>
+          <span class="cs-text" id="denoiseStatusText">未启用</span>
+        </div>
+
+        <!-- 工作流示意 -->
+        <div class="dn-flow" id="denoiseFlow">
+          <div class="dn-step">原始音频</div>
+          <div class="dn-arrow" id="dnArr1">→</div>
+          <div class="dn-step dn-step-suppress" id="dnStepSuppress">降噪</div>
+          <div class="dn-arrow" id="dnArr2">→</div>
+          <div class="dn-step">分类/识别</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel levels-card">
+      <div class="panel-head"><span class="panel-title">通道电平 <span class="accent">/</span> dBFS</span></div>
+      <div class="panel-body">
+        <div class="meter"><div class="meter-head"><span class="meter-label">MIC1 · 0°</span><span class="meter-val" id="lv1">-∞</span></div><div class="meter-bar"><div class="meter-fill" id="mf1"></div></div></div>
+        <div class="meter"><div class="meter-head"><span class="meter-label">MIC2 · 90°</span><span class="meter-val" id="lv2">-∞</span></div><div class="meter-bar"><div class="meter-fill" id="mf2"></div></div></div>
+        <div class="meter"><div class="meter-head"><span class="meter-label">MIC3 · 180°</span><span class="meter-val" id="lv3">-∞</span></div><div class="meter-bar"><div class="meter-fill" id="mf3"></div></div></div>
+        <div class="meter"><div class="meter-head"><span class="meter-label">MIC4 · 270°</span><span class="meter-val" id="lv4">-∞</span></div><div class="meter-bar"><div class="meter-fill" id="mf4"></div></div></div>
+      </div>
+    </section>
+  </aside>
+
+  <!-- 中栏: 极坐标雷达 -->
+  <main class="center">
+    <div class="radar-card">
+      <canvas id="radar"></canvas>
+      <div class="radar-overlay">
+        <span class="radar-title">方位角 / Azimuth</span>
+        <div class="radar-az"><span id="azBig">---</span><span class="unit">°</span></div>
+        <span class="radar-sub" id="confSub">等待信号…</span>
+      </div>
+      <div class="radar-legend">
+        <span><i class="lg-dot" style="background:var(--amber)"></i>DOA</span>
+        <span><i class="lg-dot" style="background:var(--cyan)"></i>麦克风</span>
+        <span><i class="lg-dot" style="background:rgba(255,180,84,0.25)"></i>余辉</span>
+      </div>
+    </div>
+    <div class="stats-bar">
+      <div class="stat"><div class="stat-label">帧数</div><div class="stat-val" id="stFrames">0</div></div>
+      <div class="stat"><div class="stat-label">丢帧</div><div class="stat-val" id="stLost">0</div></div>
+      <div class="stat"><div class="stat-label">数据量</div><div class="stat-val" id="stMb">0.0<span class="small">MB</span></div></div>
+      <div class="stat"><div class="stat-label">运行时长</div><div class="stat-val cyan" id="stUptime">0.0<span class="small">s</span></div></div>
+      <div class="stat"><div class="stat-label">SNR</div><div class="stat-val amber" id="stSnr">--<span class="small">dB</span></div></div>
+    </div>
+  </main>
+
+  <!-- 右栏: 读数 -->
+  <aside class="right">
+    <section class="panel">
+      <div class="panel-head"><span class="panel-title">实时读数 <span class="accent">/</span> DOA</span></div>
+      <div class="panel-body" style="padding:0;">
+        <div class="readout">
+          <div class="readout-label">方位角 <span class="vad-tag" id="vadTag">静音</span></div>
+          <div class="readout-val amber" id="rAz">---°</div>
+        </div>
+        <div class="readout">
+          <div class="readout-label">置信度</div>
+          <div class="readout-val cyan" id="rConf">0.00</div>
+        </div>
+        <div class="readout">
+          <div class="readout-label">信噪比</div>
+          <div class="readout-val" id="rSnr">-- dB</div>
+        </div>
+        <div class="readout">
+          <div class="readout-label">TDOA (样本)</div>
+          <div class="tdoa-grid">
+            <div class="mini-readout"><span class="mini-label">X · MIC1-3</span><span class="mini-val" id="rTx">0</span></div>
+            <div class="mini-readout"><span class="mini-label">Y · MIC2-4</span><span class="mini-val" id="rTy">0</span></div>
+          </div>
+        </div>
+        <div class="readout">
+          <div class="readout-label">方向分量</div>
+          <div class="tdoa-grid">
+            <div class="mini-readout"><span class="mini-label">cos φ</span><span class="mini-val" id="rCos">0.000</span></div>
+            <div class="mini-readout"><span class="mini-label">sin φ</span><span class="mini-val" id="rSin">0.000</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VAD 能量曲线 -->
+    <section class="panel vad-card">
+      <div class="panel-head">
+        <span class="panel-title">VAD 检测 <span class="accent">/</span> 能量</span>
+        <div class="vad-slider-wrap">
+          <label class="vvad-toggle" title="开启:仅人声触发定位;关闭:响声即定位(能量VAD)">
+            <input type="checkbox" id="voiceVadSwitch" checked>
+            <span class="vvad-track"><span class="vvad-thumb"></span></span>
+            <span class="vvad-label">人声VAD</span>
+          </label>
+          <span class="vad-slider-label">阈值</span>
+          <input type="range" id="vadSlider" class="vad-slider" min="1" max="60" step="0.5" value="4">
+          <span class="vad-slider-val" id="vadVal">4.0 dB</span>
+        </div>
+      </div>
+      <canvas id="vadCanvas"></canvas>
+    </section>
+
+    <section class="panel trail-card">
+      <div class="panel-head"><span class="panel-title">DOA 历史 <span class="accent">/</span> 余辉</span></div>
+      <canvas id="trail"></canvas>
+    </section>
+
+    <!-- 音频分类识别面板 -->
+    <section class="panel classifier-card">
+      <div class="panel-head">
+        <span class="panel-title">音频分类 <span class="accent">/</span> 实时识别</span>
+        <label class="classifier-toggle" title="开启后每 2 秒识别一次">
+          <input type="checkbox" id="classifierEnabled">
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+        </label>
+      </div>
+      <div class="panel-body">
+        <div class="classifier-status" id="classifierStatus">
+          <span class="cs-dot"></span>
+          <span class="cs-text" id="classifierStatusText">模型加载中…</span>
+          <span class="cs-interval" id="classifierIntervalText">每 2.0s</span>
+        </div>
+
+        <!-- 间隔配置 -->
+        <div class="classifier-interval-wrap">
+          <span class="ci-label">识别间隔</span>
+          <input type="range" id="classifierInterval" class="vad-slider" min="0.5" max="10" step="0.5" value="2">
+          <span class="ci-val" id="classifierIntervalVal">2.0 s</span>
+        </div>
+
+        <!-- 结果展示: 横向进度条 -->
+        <div class="classifier-results" id="classifierResults">
+          <div class="cl-empty">点击右上角开关开启实时识别</div>
+        </div>
+
+        <!-- 错误/提示信息 -->
+        <div class="classifier-msg" id="classifierMsg" style="display:none;"></div>
+      </div>
+    </section>
+
+    <!-- 说话人识别面板 -->
+    <section class="panel speaker-card">
+      <div class="panel-head">
+        <span class="panel-title">说话人识别 <span class="accent">/</span> 角色</span>
+        <label class="classifier-toggle" title="开启后实时识别说话人">
+          <input type="checkbox" id="speakerEnabled">
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+        </label>
+      </div>
+      <div class="panel-body">
+        <!-- 状态行 -->
+        <div class="classifier-status" id="speakerStatus">
+          <span class="cs-dot"></span>
+          <span class="cs-text" id="speakerStatusText">未启用</span>
+          <span class="cs-interval" id="speakerIntervalText">每 2.0s</span>
+        </div>
+
+        <!-- 间隔 + 阈值 -->
+        <div class="classifier-interval-wrap">
+          <span class="ci-label">间隔</span>
+          <input type="range" id="speakerInterval" class="vad-slider" min="1" max="10" step="1" value="2">
+          <span class="ci-val" id="speakerIntervalVal">2.0 s</span>
+        </div>
+        <div class="classifier-interval-wrap">
+          <span class="ci-label">阈值</span>
+          <input type="range" id="speakerThreshold" class="vad-slider" min="0.1" max="0.9" step="0.01" value="0.31">
+          <span class="ci-val" id="speakerThresholdVal">0.31</span>
+        </div>
+
+        <!-- 当前说话人 + 方位 -->
+        <div class="speaker-current" id="speakerCurrent">
+          <span class="sc-name">—</span>
+          <span class="sc-az" id="scAz"></span>
+        </div>
+
+        <!-- 所有得分 -->
+        <div class="classifier-results" id="speakerScores" style="display:none;">
+        </div>
+
+        <!-- 错误信息 -->
+        <div class="classifier-msg" id="speakerMsg" style="display:none;"></div>
+
+        <!-- 说话人管理 -->
+        <div class="speaker-manage">
+          <div class="sm-header">
+            <span class="sm-title">已注册说话人 (<span id="speakerCount">0</span>)</span>
+            <button class="sm-btn" id="smAddBtn" title="注册新说话人">+ 注册</button>
+          </div>
+          <div class="sm-list" id="smList">
+            <div class="cl-empty">暂无已注册说话人</div>
+          </div>
+        </div>
+
+        <!-- 会话管理 -->
+        <div class="speaker-session">
+          <button class="sm-btn" id="sessionStartBtn">开始会议</button>
+          <button class="sm-btn" id="sessionStopBtn" style="display:none;">结束会议</button>
+          <span class="ss-id" id="sessionIdText"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 语音识别 (ASR) 面板 -->
+    <section class="panel asr-card">
+      <div class="panel-head">
+        <span class="panel-title">语音识别 <span class="accent">/</span> ASR 转写</span>
+        <label class="classifier-toggle" title="开启后对麦克风阵列音频实时转写">
+          <input type="checkbox" id="asrEnabled">
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+        </label>
+      </div>
+      <div class="panel-body">
+        <!-- 状态行 -->
+        <div class="classifier-status" id="asrStatus">
+          <span class="cs-dot"></span>
+          <span class="cs-text" id="asrStatusText">未启用</span>
+          <span class="cs-interval" id="asrIntervalText">每 3.0s</span>
+        </div>
+
+        <!-- 间隔 + 语言 -->
+        <div class="classifier-interval-wrap">
+          <span class="ci-label">间隔</span>
+          <input type="range" id="asrInterval" class="vad-slider" min="0" max="10" step="0.5" value="3">
+          <span class="ci-val" id="asrIntervalVal">3.0 s</span>
+        </div>
+        <div class="classifier-interval-wrap asr-lang-wrap">
+          <span class="ci-label">语言</span>
+          <select id="asrLanguage" class="input asr-lang">
+            <option value="">自动检测</option>
+            <option value="Chinese">中文</option>
+            <option value="English">英文</option>
+          </select>
+        </div>
+
+        <!-- 当前识别 -->
+        <div class="asr-current" id="asrCurrent">
+          <span class="asr-cur-label">实时</span>
+          <span class="asr-cur-text" id="asrCurrentText">—</span>
+        </div>
+
+        <!-- 转写记录 -->
+        <div class="classifier-results asr-log" id="asrLog">
+          <div class="cl-empty">开启后自动记录实时转写</div>
+        </div>
+
+        <!-- 错误/提示信息 -->
+        <div class="classifier-msg" id="asrMsg" style="display:none;"></div>
+      </div>
+    </section>
+
+    <!-- 对话记录面板 -->
+    <section class="panel conv-log-card">
+      <div class="panel-head">
+        <span class="panel-title">对话记录 <span class="accent">/</span> 会议日志</span>
+        <span class="conv-count" id="convCount">0 条</span>
+      </div>
+      <div class="panel-body conv-log-body" id="convLogBody">
+        <div class="cl-empty">开启说话人识别后自动记录</div>
+      </div>
+    </section>
+  </aside>
+
+</div>
+
+<div class="toast-wrap" id="toastWrap"></div>
+
+<!-- 说话人注册弹窗 (脱离面板, 避免被裁剪) -->
+<div class="modal-mask" id="smModalMask" style="display:none;">
+  <div class="modal-box sm-modal">
+    <div class="modal-title">注册新说话人</div>
+    <div class="modal-body">
+      <div class="modal-field">
+        <label>说话人名称</label>
+        <input type="text" id="smName" placeholder="请输入姓名或昵称" class="sm-input modal-input">
+      </div>
+      <div class="modal-field">
+        <label>音频文件 (.wav / .mp3 / .flac)</label>
+        <input type="file" id="smFile" accept=".wav,.mp3,.flac" class="sm-file modal-file">
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="sm-btn sm-ok" id="smRegBtn">确认注册</button>
+      <button class="sm-btn" id="smCancelBtn">取消</button>
+    </div>
+  </div>
+</div>
+
+<!-- ES Modules 入口: 浏览器原生支持, 无需构建工具 -->
+<script type="module" src="/static/js/main.js"></script>
+</body>
+</html>

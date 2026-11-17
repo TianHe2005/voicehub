@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>方形4麦 - 4MIC 上位机</title>
+<link rel="stylesheet" href="/static/styles/tokens.css">
+<link rel="stylesheet" href="/static/styles/base.css">
+<link rel="stylesheet" href="/static/styles/localize.css">
+<style>
+  /* 方形 4 麦页补充样式 */
+  .sq4-grid { display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:16px; align-items:start; }
+  @media (max-width:1080px) { .sq4-grid { grid-template-columns:1fr; } }
+  .sq4-col { display:flex; flex-direction:column; gap:16px; min-width:0; }
+  .sq4-pat-row { display:flex; gap:14px; padding:12px 12px 6px; align-items:stretch; }
+  @media (max-width:720px) { .sq4-pat-row { flex-direction:column; } }
+  .sq4-geom { flex:0 0 150px; width:150px; height:158px; align-self:center; }
+  .sq4-canvas-wrap { flex:1; min-width:0; }
+  .sq4-canvas { display:block; width:100%; background:rgba(13,20,30,0.55);
+    border:1px solid rgba(28,43,61,0.7); border-radius:8px; }
+  .sq4-doa-line { display:flex; align-items:baseline; gap:10px; padding:2px 14px 12px; flex-wrap:wrap; }
+  .sq4-doa-big { font-size:34px; font-weight:700; color:var(--amber-bright,#ffd089);
+    font-family:ui-monospace,monospace; line-height:1; }
+  .sq4-doa-unit { font-size:16px; opacity:.7; }
+  .sq4-doa-sub { font-size:12px; color:var(--text-dim,#8a99ab); }
+  .sq4-wave-row { display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:12px; }
+  @media (max-width:720px) { .sq4-wave-row { grid-template-columns:1fr; } }
+  .sq4-wave-label { font-size:10px; letter-spacing:1px; color:var(--text-dim,#8a99ab);
+    font-family:ui-monospace,monospace; margin-bottom:5px; }
+  .sq4-legend { display:flex; gap:12px; padding:0 12px 12px; flex-wrap:wrap; font-size:11px; color:var(--text-dim,#8a99ab); }
+  .sq4-legend i { display:inline-block; width:14px; height:2px; margin-right:5px; vertical-align:middle; }
+  .sq4-meter { margin-bottom:9px; }
+  .sq4-meter-head { display:flex; justify-content:space-between; font-size:11px;
+    color:var(--text-dim,#8a99ab); font-family:ui-monospace,monospace; margin-bottom:3px; }
+  .sq4-meter-bar { height:8px; background:rgba(13,20,30,0.9); border:1px solid rgba(28,43,61,0.8);
+    border-radius:4px; overflow:hidden; }
+  .sq4-meter-fill { height:100%; width:0%; background:linear-gradient(90deg,#2dd4bf,#ffb454); transition:width .1s linear; }
+  .sq4-field { margin-bottom:10px; }
+  .sq4-field label { display:block; font-size:11px; color:var(--text-dim,#8a99ab); margin-bottom:4px; letter-spacing:.5px; }
+  .sq4-input { width:100%; box-sizing:border-box; background:rgba(13,20,30,0.9);
+    border:1px solid rgba(36,52,71,0.9); border-radius:6px; color:#e6edf3; padding:7px 10px;
+    font-size:13px; font-family:ui-monospace,monospace; }
+  .sq4-input:focus { outline:none; border-color:var(--amber-deep,#b07030); }
+  .sq4-row { display:flex; gap:8px; }
+  .sq4-scan { margin-top:8px; }
+  .sq4-scan-item { padding:6px 10px; font-size:12px; font-family:ui-monospace,monospace;
+    color:#5eead4; cursor:pointer; border-bottom:1px solid rgba(28,43,61,0.5); }
+  .sq4-scan-item:hover { background:rgba(94,234,212,0.08); }
+  .sq4-scan-empty { padding:6px 10px; font-size:12px; color:var(--text-dim,#8a99ab); }
+  .sq4-slider-row { display:flex; align-items:center; gap:8px; margin-bottom:10px; font-size:12px; color:var(--text-dim,#8a99ab); }
+  .sq4-slider-row input[type=range] { flex:1; accent-color:#ffb454; }
+  .sq4-slider-val { font-family:ui-monospace,monospace; color:#e6edf3; min-width:46px; text-align:right; }
+  .sq4-switch-row { display:flex; align-items:center; justify-content:space-between;
+    padding:7px 0; border-top:1px solid rgba(28,43,61,0.5); font-size:12px; color:var(--text-dim,#8a99ab); }
+  .sq4-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(88px,1fr)); gap:8px; padding:12px; }
+  .sq4-stat { background:rgba(13,20,30,0.7); border:1px solid rgba(28,43,61,0.7);
+    border-radius:8px; padding:7px 8px; text-align:center; }
+  .sq4-stat-label { font-size:10px; color:var(--text-dim,#8a99ab); letter-spacing:1px; margin-bottom:3px; }
+  .sq4-stat-val { font-size:15px; font-weight:600; font-family:ui-monospace,monospace; color:#e6edf3; }
+  .sq4-note { padding:12px; font-size:11px; line-height:1.7; color:var(--text-dim,#8a99ab); }
+  .sq4-note b { color:var(--amber-bright,#ffd089); font-weight:600; }
+  .sq4-note code { color:#5eead4; font-family:ui-monospace,monospace; }
+  #wavAudio { width:100%; margin-top:8px; }
+  #wavLink { display:none; font-size:11px; color:#5eead4; margin-top:6px; word-break:break-all; }
+</style>
+</head>
+<body>
+<div class="lc-wrap">
+
+  <!-- 顶栏 -->
+  <header class="lc-header">
+    <div class="lc-title">
+      <h1>方形 4 麦</h1>
+      <span>40mm 间距 · 50mm 板 · 竖直贴墙 · 波束约束 + 人声增强</span>
+    </div>
+    <div class="lc-header-actions">
+      <span class="lc-conn-pill" id="connPill">未连接</span>
+      <a class="lc-back" href="/">&larr; 返回实时定位</a>
+    </div>
+  </header>
+
+  <main class="lc-main sq4-grid">
+
+    <!-- 左栏: 几何/方向图 + 波形 + 频谱 -->
+    <div class="sq4-col">
+
+      <section class="lc-card">
+        <div class="lc-card-head">
+          <span class="lc-card-title">阵列几何</span>
+          <span class="lc-accent">/</span>
+          <span class="lc-card-title">波束方向图</span>
+          <span class="lc-card-sub" id="patSub">等待数据</span>
+        </div>
+        <div class="sq4-pat-row">
+          <!-- 几何示意: 50mm 板, 40mm 间距, ch1~ch4 方位 -->
+          <svg class="sq4-geom" viewBox="0 0 170 180" aria-label="方形阵列几何">
+            <defs>
+              <marker id="arw" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto">
+                <path d="M0,0 L6,3 L0,6 z" fill="#ffb454"></path>
+              </marker>
+            </defs>
+            <line x1="85" y1="16" x2="85" y2="2" stroke="#ffb454" stroke-width="1.4" marker-end="url(#arw)"></line>
+            <text x="92" y="13" fill="#ffb454" font-size="9" font-family="ui-monospace,monospace">正前方</text>
+            <rect x="20" y="20" width="130" height="130" rx="5" fill="rgba(255,180,84,0.05)"
+                  stroke="rgba(255,180,84,0.55)" stroke-width="1.2" stroke-dasharray="4 3"></rect>
+            <!-- 4 麦: 内缩 5mm (13px) -->
+            <g stroke="rgba(94,234,212,0.95)" stroke-width="1.5">
+              <circle cx="33" cy="33" r="7" fill="rgba(13,20,30,0.95)"></circle>
+              <circle cx="137" cy="33" r="7" fill="rgba(13,20,30,0.95)"></circle>
+              <circle cx="137" cy="137" r="7" fill="rgba(13,20,30,0.95)"></circle>
+              <circle cx="33" cy="137" r="7" fill="rgba(13,20,30,0.95)"></circle>
+            </g>
+            <g fill="#5eead4" font-size="8" font-family="ui-monospace,monospace"
+               text-anchor="middle" dominant-baseline="central">
+              <text x="33" y="34">4</text>
+              <text x="137" y="34">3</text>
+              <text x="137" y="138">2</text>
+              <text x="33" y="138">1</text>
+            </g>
+            <line x1="33" y1="158" x2="137" y2="158" stroke="#5eead4" stroke-width="1"
+                  marker-start="url(#arw)" marker-end="url(#arw)"></line>
+            <text x="85" y="173" fill="#5eead4" font-size="10" font-family="ui-monospace,monospace"
+                  text-anchor="middle">40mm</text>
+            <text x="85" y="92" fill="rgba(138,153,171,0.85)" font-size="10"
+                  font-family="ui-monospace,monospace" text-anchor="middle">50mm</text>
+          </svg>
+          <div class="sq4-canvas-wrap">
+            <canvas id="patCanvas" class="sq4-canvas" style="height:230px;"></canvas>
+          </div>
+        </div>
+        <div class="sq4-doa-line">
+          <span class="sq4-doa-big" id="doaAz">--</span><span class="sq4-doa-unit">°</span>
+          <span class="sq4-doa-sub" id="doaSub">俯仰 -- · 相干度 --</span>
+        </div>
+        <div class="sq4-legend">
+          <span><i style="background:#ffb454"></i>1 kHz</span>
+          <span><i style="background:#5eead4"></i>3 kHz</span>
+          <span><i style="background:#a78bfa"></i>DOA</span>
+          <span id="geoSub">空间奈奎斯特 4.29 kHz</span>
+        </div>
+      </section>
+
+      <section class="lc-card">
+        <div class="lc-card-head">
+          <span class="lc-card-title">波形约束</span>
+          <span class="lc-accent">/</span>
+          <span class="lc-card-title">时域</span>
+          <span class="lc-card-sub" id="waveSub">4 通道输入 → 波束增强输出</span>
+        </div>
+        <div class="sq4-wave-row">
+          <div>
+            <div class="sq4-wave-label">输入 4ch（自适应幅度）</div>
+            <canvas id="waveIn" class="sq4-canvas" style="height:118px;"></canvas>
+          </div>
+          <div>
+            <div class="sq4-wave-label">增强输出（AGC 后）</div>
+            <canvas id="waveOut" class="sq4-canvas" style="height:118px;"></canvas>
+          </div>
+        </div>
+        <div style="padding:0 12px 12px">
+          <div class="sq4-wave-label">增强后频谱（64 band）</div>
+          <canvas id="specCanvas" class="sq4-canvas" style="height:104px;"></canvas>
+        </div>
+      </section>
+
+    </div>
+
+    <!-- 右栏: 连接 / 控制 / 电平 / 指标 -->
+    <aside class="sq4-col">
+
+      <section class="lc-card">
+        <div class="lc-card-head">
+          <span class="lc-card-title">连接</span>
+          <span class="lc-accent">/</span>
+          <span class="lc-card-title">4 麦设备</span>
+        </div>
+        <div style="padding:12px;">
+          <div class="sq4-field">
+            <label>ESP32-S3 IP 地址</label>
+            <input class="sq4-input" id="host" placeholder="192.168.1.100">
+          </div>
+          <div class="sq4-row">
+            <div class="sq4-field" style="flex:0 0 90px">
+              <label>端口</label>
+              <input class="sq4-input" id="port" type="number" value="8888">
+            </div>
+            <div class="sq4-field" style="flex:1">
+              <label>窗口帧数</label>
+              <input class="sq4-input" id="win" type="number" value="4" min="2" max="16">
+            </div>
+          </div>
+          <div class="sq4-row">
+            <button class="lc-btn primary" id="btnConnect" style="flex:1">连接</button>
+            <button class="lc-btn ghost" id="btnDisconnect" disabled style="flex:1">断开</button>
+          </div>
+          <button class="lc-btn ghost" id="btnScan" style="width:100%;margin-top:8px;">扫描局域网设备</button>
+          <div class="sq4-scan" id="scanList" style="display:none;"></div>
+          <div class="sq4-note" style="padding:8px 0 0;">
+            与本机 4 麦共用同一条 TCP 流；连接成功后自动启用本页处理。
+          </div>
+        </div>
+      </section>
+
+      <section class="lc-card">
+        <div class="lc-card-head">
+          <span class="lc-card-title">处理控制</span>
+          <span class="lc-accent">/</span>
+          <span class="lc-card-title">DSP</span>
+          <span class="lc-card-sub" id="cfgSub">未启用</span>
+        </div>
+        <div style="padding:10px 12px 12px;">
+          <div class="sq4-switch-row" style="border-top:none;">
+            <span>波束约束 + 人声增强</span>
+            <label class="lc-switch">
+              <input type="checkbox" id="swEnable">
+              <span class="lc-switch-slider"></span>
+            </label>
+          </div>
+
+          <div class="sq4-slider-row" style="margin-top:8px;">
+            <span style="flex:0 0 62px;">主瓣方位</span>
+            <input type="range" id="azSlider" min="-90" max="90" step="1" value="0">
+            <span class="sq4-slider-val" id="azVal">0°</span>
+          </div>
+          <div class="sq4-slider-row">
+            <span style="flex:0 0 62px;">主瓣俯仰</span>
+            <input type="range" id="elSlider" min="-60" max="60" step="1" value="0">
+            <span class="sq4-slider-val" id="elVal">0°</span>
+          </div>
+
+          <div class="sq4-row" style="margin-bottom:10px;">
+            <div class="sq4-field" style="flex:1;margin-bottom:0;">
+              <label>波束算法</label>
+              <select class="sq4-input" id="algoSel">
+                <option value="dsb">DSB 延迟求和</option>
+                <option value="mvdr">MVDR 最小方差</option>
+              </select>
+            </div>
+            <div class="sq4-field" style="flex:0 0 96px;margin-bottom:0;">
+              <label>高通 Hz</label>
+              <input class="sq4-input" id="hpInput" type="number" value="80" min="20" max="300" step="10">
+            </div>
+          </div>
+
+          <div class="sq4-switch-row">
+            <span>谱减降噪（噪声门）</span>
+            <label class="lc-switch">
+              <input type="checkbox" id="swDenoise" checked>
+              <span class="lc-switch-slider"></span>
+            </label>
+          </div>
+          <div class="sq4-switch-row">
+            <span>远场 AGC（自动增益）</span>
+            <label class="lc-switch">
+              <input type="checkbox" id="swAgc" checked>
+              <span class="lc-switch-slider"></span>
+            </label>
+          </div>
+
+          <button class="lc-btn primary" id="btnWav" style="width:100%;margin-top:10px;">
+            保存增强 WAV（最近 5s）
+          </button>
+          <audio id="wavAudio" controls style="display:none;"></audio>
+          <div id="wavLink"></div>
+        </div>
+      </section>
+
+      <section class="lc-card">
+        <div class="lc-card-head">
+          <span class="lc-card-title">通道电平</span>
+          <span class="lc-accent">/</span>
+          <span class="lc-card-title">dBFS</span>
+        </div>
+        <div style="padding:12px;">
+          <div class="sq4-meter"><div class="sq4-meter-head"><span>CH1 · 左下</span><span id="lv0">-∞</span></div><div class="sq4-meter-bar"><div class="sq4-meter-fill" id="mf0"></div></div></div>
+          <div class="sq4-meter"><div class="sq4-meter-head"><span>CH2 · 右下</span><span id="lv1">-∞</span></div><div class="sq4-meter-bar"><div class="sq4-meter-fill" id="mf1"></div></div></div>
+          <div class="sq4-meter"><div class="sq4-meter-head"><span>CH3 · 右上</span><span id="lv2">-∞</span></div><div class="sq4-meter-bar"><div class="sq4-meter-fill" id="mf2"></div></div></div>
+          <div class="sq4-meter" style="margin-bottom:0;"><div class="sq4-meter-head"><span>CH4 · 左上</span><span id="lv3">-∞</span></div><div class="sq4-meter-bar"><div class="sq4-meter-fill" id="mf3"></div></div></div>
+        </div>
+      </section>
+
+      <section class="lc-card">
+        <div class="lc-card-head">
+          <span class="lc-card-title">指标</span>
+          <span class="lc-accent">/</span>
+          <span class="lc-card-title">DSP</span>
+        </div>
+        <div class="sq4-stats">
+          <div class="sq4-stat"><div class="sq4-stat-label">帧数</div><div class="sq4-stat-val" id="stFrames">0</div></div>
+          <div class="sq4-stat"><div class="sq4-stat-label">输出</div><div class="sq4-stat-val" id="stOut">--</div></div>
+          <div class="sq4-stat"><div class="sq4-stat-label">SNR</div><div class="sq4-stat-val" id="stSnr">--</div></div>
+          <div class="sq4-stat"><div class="sq4-stat-label">AGC</div><div class="sq4-stat-val" id="stAgc">--</div></div>
+          <div class="sq4-stat"><div class="sq4-stat-label">DOA 方位</div><div class="sq4-stat-val" id="stDoaAz">--</div></div>
+          <div class="sq4-stat"><div class="sq4-stat-label">DOA 俯仰</div><div class="sq4-stat-val" id="stDoaEl">--</div></div>
+          <div class="sq4-stat"><div class="sq4-stat-label">相干度</div><div class="sq4-stat-val" id="stCoh">--</div></div>
+          <div class="sq4-stat"><div class="sq4-stat-label">采样率</div><div class="sq4-stat-val" id="stFs">--</div></div>
+        </div>
+      </section>
+
+      <section class="lc-card">
+        <div class="lc-card-head">
+          <span class="lc-card-title">物理限制</span>
+          <span class="lc-accent">/</span>
+          <span class="lc-card-title">说明</span>
+        </div>
+        <div class="sq4-note">
+          40mm 间距的空间奈奎斯特约 <code>4.29 kHz</code>，更高频会出现栅瓣；
+          1 kHz 附近方向图接近全向，3 kHz 才有明显指向性。4 麦 DSB 理论阵列增益约 <b>6 dB</b>，
+          MVDR 对侧向干扰抑制更强。<br>
+          竖直贴墙时用 <b>80 Hz 高通</b>压掉墙面低频隆隆声；远场 15m 人声主要靠
+          <b>波束约束 + 谱减 + AGC</b> 提升可听度，无法在全频段等同人耳。
+        </div>
+      </section>
+
+    </aside>
+  </main>
+
+</div>
+
+<div class="lc-toast" id="toast"></div>
+
+<script src="/static/js/square4.js"></script>
+</body>
+</html>

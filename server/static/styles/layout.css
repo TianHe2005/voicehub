@@ -1,0 +1,136 @@
+/* ========================================================================
+   布局层 / Layout
+   主网格 + 顶栏 + 三栏面板容器
+   ======================================================================== */
+.app {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 290px 1fr 320px;
+  grid-template-rows: 52px 1fr;
+  grid-template-areas:
+    "header header header"
+    "left center right";
+  min-height: 100vh;
+  min-height: 100dvh;   /* 移动端动态视口高度, 避免地址栏伸缩导致跳动 */
+  gap: 1px;
+  background: var(--border);
+}
+
+/* ---- 顶栏 ---- */
+header {
+  grid-area: header;
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  display: flex;
+  align-items: center;
+  padding: 0 18px;
+  gap: 16px;
+  border-bottom: 1px solid var(--border-bright);
+}
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand-mark {
+  width: 22px; height: 22px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, var(--amber-bright), var(--amber-deep) 70%, #2a1a06);
+  box-shadow: 0 0 14px var(--amber-glow), 0 0 0 1px rgba(255,180,84,0.4);
+  position: relative;
+}
+.brand-mark::after {
+  content: "";
+  position: absolute; inset: 5px;
+  border: 1px solid rgba(0,0,0,0.4);
+  border-radius: 50%;
+}
+.brand-text { display: flex; flex-direction: column; line-height: 1.15; }
+.brand-title { font-size: 13px; font-weight: 600; letter-spacing: 0.3px; color: var(--text); }
+.brand-sub {
+  font-family: var(--mono); font-size: 10px;
+  color: var(--text-faint); letter-spacing: 0.5px; text-transform: uppercase;
+}
+
+/* ---- 面板通用容器 ---- */
+.panel {
+  background: var(--panel);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.panel-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: linear-gradient(180deg, var(--panel-2), transparent);
+}
+.panel-title {
+  font-size: 10.5px; font-weight: 600;
+  letter-spacing: 1.2px; text-transform: uppercase;
+  color: var(--text-dim);
+}
+.panel-title .accent { color: var(--amber); }
+.panel-body { padding: 12px 14px; flex: 1; overflow: auto; }
+
+/* ---- 三栏 ---- */
+.left { grid-area: left; display: flex; flex-direction: column; gap: 1px; background: var(--border); }
+.center { grid-area: center; display: flex; flex-direction: column; gap: 1px; background: var(--border); min-width: 0; }
+.right { grid-area: right; display: flex; flex-direction: column; gap: 1px; background: var(--border); }
+
+/* 左右栏内的面板保持自然高度, 内容超出时由整页(body)滚动 */
+.left .panel, .right .panel { flex-shrink: 0; }
+.left .panel-body, .right .panel-body { overflow: visible; }
+
+/* ---- 桌面端: 顶栏与中栏吸附视口 ----
+   左右栏内容常超过一屏, 旧布局中雷达画布被撑到与右栏同高,
+   圆心落到首屏之外 (看起来"不在中心").
+   让中栏 sticky 并锁定为视口高, 雷达始终完整居中于可视区,
+   左右栏仍可自由向下滚动 */
+@media (min-width: 901px) {
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+  .center {
+    position: sticky;
+    top: 52px;
+    align-self: start;
+    height: calc(100vh - 52px);
+    height: calc(100dvh - 52px);
+  }
+}
+
+/* ---- 窄屏适配 (小桌面/横屏平板) ---- */
+@media (max-width: 1100px) {
+  .app { grid-template-columns: 240px 1fr 260px; }
+}
+
+/* ---- 平板 (竖屏): 雷达置顶全宽, 左右两栏并排列于其下 ---- */
+@media (max-width: 900px) {
+  .app {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(360px, 48vh) auto;
+    grid-template-areas:
+      "header header"
+      "center center"
+      "left   right";
+  }
+  header {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    padding: 6px 14px;
+    min-height: 52px;
+  }
+}
+
+/* ---- 手机: 单列布局, 雷达优先, 面板依次排下 ---- */
+@media (max-width: 640px) {
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(300px, 52vh) auto auto;
+    grid-template-areas:
+      "header"
+      "center"
+      "left"
+      "right";
+  }
+  header { padding: 6px 10px; gap: 8px; }
+}

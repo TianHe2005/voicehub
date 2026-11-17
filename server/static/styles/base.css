@@ -1,0 +1,54 @@
+/* ========================================================================
+   基础层 / Base
+   重置 + 全局背景 + 滚动条 + 无障碍
+   ======================================================================== */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  min-height: 100%;
+  background: var(--bg-0);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 13px;
+  /* 注意: 不要在此设置 overflow:auto/hidden —— 会让 body 变成滚动容器,
+     破坏内部 position:sticky (顶栏/中栏吸附) */
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+  /* 禁止移动浏览器擅自放大文字 (iOS Safari text inflation) */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  /* Firefox 滚动条 (webkit 伪元素对 Firefox 无效) */
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-bright) var(--bg-1);
+}
+
+/* 全局背景: 极细网格 + 暗角, 营造仪器感 */
+body::before {
+  content: "";
+  position: fixed; inset: 0;
+  background-image:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 48px 48px;
+  opacity: 0.18;
+  pointer-events: none;
+  z-index: 0;
+}
+body::after {
+  content: "";
+  position: fixed; inset: 0;
+  background: radial-gradient(ellipse at 50% 40%, transparent 0%, rgba(0,0,0,0.55) 100%);
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* 滚动条 */
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-track { background: var(--bg-1); }
+::-webkit-scrollbar-thumb { background: var(--border-bright); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-faint); }
+
+/* 减少动效 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

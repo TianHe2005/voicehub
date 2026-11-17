@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>7麦定位 - 4MIC 上位机</title>
+<link rel="stylesheet" href="/static/styles/tokens.css">
+<link rel="stylesheet" href="/static/styles/base.css">
+<link rel="stylesheet" href="/static/styles/localize.css">
+<style>
+  /* 7麦定位页补充样式 (电平条 / 连接表单) */
+  .l7-grid { display:grid; grid-template-columns: minmax(0,1fr) 320px; gap:16px; align-items:stretch; }
+  @media (max-width: 960px) { .l7-grid { grid-template-columns: 1fr; } }
+  .l7-az-big { font-size: 44px; font-weight: 700; color: var(--amber-bright, #ffd089); font-family: ui-monospace, monospace; line-height: 1; }
+  .l7-az-unit { font-size: 20px; opacity: .7; }
+  .l7-sub { font-size: 12px; color: var(--text-dim, #8a99ab); margin-top: 6px; }
+  .l7-meter { margin-bottom: 10px; }
+  .l7-meter-head { display:flex; justify-content:space-between; font-size:11px; color:var(--text-dim,#8a99ab); font-family:ui-monospace,monospace; margin-bottom:3px; }
+  .l7-meter-bar { height:8px; background:rgba(13,20,30,0.9); border:1px solid rgba(28,43,61,0.8); border-radius:4px; overflow:hidden; }
+  .l7-meter-fill { height:100%; width:0%; background:linear-gradient(90deg,#2dd4bf,#ffb454); transition:width .1s linear; }
+  .l7-field { margin-bottom:10px; }
+  .l7-field label { display:block; font-size:11px; color:var(--text-dim,#8a99ab); margin-bottom:4px; letter-spacing:.5px; }
+  .l7-input { width:100%; box-sizing:border-box; background:rgba(13,20,30,0.9); border:1px solid rgba(36,52,71,0.9); border-radius:6px; color:#e6edf3; padding:7px 10px; font-size:13px; font-family:ui-monospace,monospace; }
+  .l7-input:focus { outline:none; border-color:var(--amber-deep,#b07030); }
+  .l7-row { display:flex; gap:8px; }
+  .l7-scan { margin-top:8px; }
+  .l7-scan-item { padding:6px 10px; font-size:12px; font-family:ui-monospace,monospace; color:#5eead4; cursor:pointer; border-bottom:1px solid rgba(28,43,61,0.5); }
+  .l7-scan-item:hover { background:rgba(94,234,212,0.08); }
+  .l7-scan-empty { padding:6px 10px; font-size:12px; color:var(--text-dim,#8a99ab); }
+  .l7-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(90px,1fr)); gap:10px; margin-top:12px; }
+  .l7-stat { background:rgba(13,20,30,0.7); border:1px solid rgba(28,43,61,0.7); border-radius:8px; padding:8px 10px; text-align:center; }
+  .l7-stat-label { font-size:10px; color:var(--text-dim,#8a99ab); letter-spacing:1px; margin-bottom:3px; }
+  .l7-stat-val { font-size:16px; font-weight:600; font-family:ui-monospace,monospace; color:#e6edf3; }
+  .l7-vad-wrap { display:flex; align-items:center; gap:8px; margin-top:10px; font-size:12px; color:var(--text-dim,#8a99ab); }
+  .l7-vad-wrap input[type=range] { flex:1; accent-color:#ffb454; }
+</style>
+</head>
+<body>
+<div class="lc-wrap">
+
+  <!-- 顶栏 -->
+  <header class="lc-header">
+    <div class="lc-title">
+      <h1>7麦定位</h1>
+      <span>6+1 圆阵 · 三对置轴 GCC-PHAT · 48kHz · R=45mm</span>
+    </div>
+    <div class="lc-header-actions">
+      <span class="lc-conn-pill" id="connPill">未连接</span>
+      <a class="lc-back" href="/">&larr; 返回实时定位</a>
+    </div>
+  </header>
+
+  <!-- 主区: 雷达 + 电平 -->
+  <main class="lc-main l7-grid">
+    <section class="lc-card lc-radar-card">
+      <div class="lc-card-head">
+        <span class="lc-card-title">极坐标雷达</span>
+        <span class="lc-accent">/</span>
+        <span class="lc-card-title">DOA</span>
+        <span class="lc-card-sub" id="radarSub">等待连接</span>
+      </div>
+      <div class="lc-radar-stage">
+        <canvas id="radar7" class="lc-radar"></canvas>
+      </div>
+      <div style="display:flex;align-items:baseline;gap:14px;padding:0 4px;">
+        <div><span class="l7-az-big" id="azBig">---</span><span class="l7-az-unit">°</span></div>
+        <div class="l7-sub" id="confSub">置信度 -- · 静音</div>
+      </div>
+      <div class="l7-stats">
+        <div class="l7-stat"><div class="l7-stat-label">帧数</div><div class="l7-stat-val" id="stFrames">0</div></div>
+        <div class="l7-stat"><div class="l7-stat-label">丢帧</div><div class="l7-stat-val" id="stLost">0</div></div>
+        <div class="l7-stat"><div class="l7-stat-label">数据量</div><div class="l7-stat-val" id="stMb">0 MB</div></div>
+        <div class="l7-stat"><div class="l7-stat-label">SNR</div><div class="l7-stat-val" id="stSnr">-- dB</div></div>
+        <div class="l7-stat"><div class="l7-stat-label">残差</div><div class="l7-stat-val" id="stRes">--</div></div>
+      </div>
+    </section>
+
+    <!-- 右栏: 连接 + 电平 -->
+    <aside style="display:flex;flex-direction:column;gap:16px;min-width:0;">
+      <section class="lc-card">
+        <div class="lc-card-head">
+          <span class="lc-card-title">连接</span>
+          <span class="lc-accent">/</span>
+          <span class="lc-card-title">设备</span>
+        </div>
+        <div style="padding:12px;">
+          <div class="l7-field">
+            <label>ESP32-S3 IP 地址</label>
+            <input class="l7-input" id="host" placeholder="192.168.1.100">
+          </div>
+          <div class="l7-row">
+            <div class="l7-field" style="flex:0 0 90px">
+              <label>端口</label>
+              <input class="l7-input" id="port" type="number" value="8888">
+            </div>
+            <div class="l7-field" style="flex:1">
+              <label>窗口帧数</label>
+              <input class="l7-input" id="win" type="number" value="2" min="2" max="16">
+            </div>
+          </div>
+          <div class="l7-row">
+            <button class="lc-btn primary" id="btnConnect" style="flex:1">连接</button>
+            <button class="lc-btn ghost" id="btnDisconnect" disabled style="flex:1">断开</button>
+          </div>
+          <button class="lc-btn ghost" id="btnScan" style="width:100%;margin-top:8px;">扫描局域网设备</button>
+          <div class="l7-scan" id="scanList" style="display:none;"></div>
+          <div class="l7-vad-wrap">
+            <span>VAD 阈值</span>
+            <input type="range" id="vadSlider" min="1" max="20" step="0.5" value="4">
+            <span id="vadVal">4.0 dB</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="lc-card" style="flex:1">
+        <div class="lc-card-head">
+          <span class="lc-card-title">通道电平</span>
+          <span class="lc-accent">/</span>
+          <span class="lc-card-title">dBFS</span>
+        </div>
+        <div style="padding:12px;" id="meters">
+          <div class="l7-meter"><div class="l7-meter-head"><span>MIC1 · 0°</span><span id="lv0">-∞</span></div><div class="l7-meter-bar"><div class="l7-meter-fill" id="mf0"></div></div></div>
+          <div class="l7-meter"><div class="l7-meter-head"><span>MIC2 · 60°</span><span id="lv1">-∞</span></div><div class="l7-meter-bar"><div class="l7-meter-fill" id="mf1"></div></div></div>
+          <div class="l7-meter"><div class="l7-meter-head"><span>MIC3 · 120°</span><span id="lv2">-∞</span></div><div class="l7-meter-bar"><div class="l7-meter-fill" id="mf2"></div></div></div>
+          <div class="l7-meter"><div class="l7-meter-head"><span>MIC4 · 180°</span><span id="lv3">-∞</span></div><div class="l7-meter-bar"><div class="l7-meter-fill" id="mf3"></div></div></div>
+          <div class="l7-meter"><div class="l7-meter-head"><span>MIC5 · 240°</span><span id="lv4">-∞</span></div><div class="l7-meter-bar"><div class="l7-meter-fill" id="mf4"></div></div></div>
+          <div class="l7-meter"><div class="l7-meter-head"><span>MIC6 · 300°</span><span id="lv5">-∞</span></div><div class="l7-meter-bar"><div class="l7-meter-fill" id="mf5"></div></div></div>
+          <div class="l7-meter"><div class="l7-meter-head"><span>MIC7 · 圆心参考</span><span id="lv6">-∞</span></div><div class="l7-meter-bar"><div class="l7-meter-fill" id="mf6"></div></div></div>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+</div>
+
+<div class="lc-toast" id="toast"></div>
+
+<script src="/static/js/localize7.js"></script>
+</body>
+</html>

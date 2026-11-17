@@ -1,0 +1,46 @@
+/* ========================================================================
+   设计令牌 / Design Tokens
+   声学雷达美学: 深近黑背景 + 琥珀磷光主色(示波器质感) + 青色数据色
+   ======================================================================== */
+:root {
+  /* ---- 背景层级 ---- */
+  --bg-0: #060a0f;
+  --bg-1: #0a0f17;
+  --panel: #0c131d;
+  --panel-2: #0f1825;
+  --panel-3: #121d2b;
+
+  /* ---- 描边 ---- */
+  --border: #1a2636;
+  --border-bright: #243447;
+
+  /* ---- 文字 ---- */
+  --text: #e6edf3;
+  --text-dim: #8a99ab;
+  --text-faint: #54616f;
+
+  /* ---- 主色: 琥珀磷光 (示波器) ---- */
+  --amber: #ffb454;
+  --amber-bright: #ffd089;
+  --amber-deep: #c47a1e;
+  --amber-glow: rgba(255, 180, 84, 0.35);
+
+  /* ---- 数据色 ---- */
+  --cyan: #5eead4;
+  --cyan-bright: #87e8ff;
+  --green: #86efac;
+  --red: #f87171;
+
+  /* ---- 网格 ---- */
+  --grid: #14202e;
+  --grid-bright: #1c2b3d;
+
+  /* ---- 字体 ----
+     等宽栈只用系统自带字体 (ui-monospace 是 macOS/iOS SF Mono 的标准别名),
+     不引用未通过 @font-face 加载的网络字体名, 保证各平台渲染一致且离线可用 */
+  --mono: ui-monospace, 'SF Mono', 'Cascadia Code', Consolas, Menlo, 'Courier New', monospace;
+  --sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+
+  /* ---- 阴影 ---- */
+  --shadow: 0 1px 0 rgba(255,255,255,0.03) inset, 0 8px 30px rgba(0,0,0,0.4);
+}

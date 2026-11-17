@@ -1,0 +1,67 @@
+# ===== Root-level caches & IDE =====
+.cache/
+.vscode/
+.idea/
+*.suo
+*.user
+*.workspace
+
+# ===== Language Servers =====
+.clangd/
+.ccls-cache/
+compile_commands.json
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*.pyd
+*.egg-info/
+.pylibs/
+venv/
+.venv/
+env/
+
+# ===== ESP-IDF / Firmware build outputs =====
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/dependencies.lock
+firmware/managed_components/
+firmware/boot_*.txt
+firmware/log.md
+
+# CMake generated
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+install_manifest.txt
+
+# Build artifacts
+*.o
+*.a
+*.bin
+*.elf
+*.map
+*.out
+
+# ===== Server: large binaries & runtime data =====
+server/llama/bin/
+server/recordings/
+server/model/
+server/data/*.db
+server/video/
+server/视频/
+server/声源定位_B站视频/
+server/.screenshots/
+server/.trae-html-share-packages/
+server/static/uploads/
+
+# ===== Logs =====
+*.log
+server/server.log
+
+# ===== OS =====
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini

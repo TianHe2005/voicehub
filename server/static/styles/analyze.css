@@ -1,0 +1,484 @@
+/* ========================================================================
+   离线分析页面专用样式
+   复用 tokens.css / base.css 的设计令牌
+   ======================================================================== */
+body {
+  margin: 0;
+  background: var(--bg-0);
+  color: var(--text);
+  font-family: var(--sans);
+  min-height: 100vh;
+}
+
+.az-wrap {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 24px 20px 60px;
+}
+
+/* 顶栏 */
+.az-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 28px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--border);
+}
+.az-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.az-title h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text);
+}
+.az-title span {
+  font-size: 12px;
+  color: var(--text-faint);
+  font-family: var(--mono);
+}
+.az-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border: 1px solid var(--border-bright);
+  border-radius: 8px;
+  color: var(--text-dim);
+  text-decoration: none;
+  font-size: 13px;
+  background: var(--panel);
+  transition: all .2s;
+}
+.az-back:hover {
+  color: var(--amber);
+  border-color: var(--amber-deep);
+}
+
+/* 卡片 */
+.az-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 22px 24px;
+  margin-bottom: 20px;
+  box-shadow: var(--shadow);
+}
+.az-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.az-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.az-accent { color: var(--amber); margin: 0 2px; }
+.az-card-sub {
+  font-size: 12px;
+  color: var(--text-faint);
+  margin-left: auto;
+  font-family: var(--mono);
+}
+
+/* 上传区 */
+.drop-zone {
+  border: 1.5px dashed var(--border-bright);
+  border-radius: 10px;
+  padding: 34px 20px;
+  text-align: center;
+  cursor: pointer;
+  transition: all .2s;
+  background: var(--bg-1);
+}
+.drop-zone:hover, .drop-zone.dragover {
+  border-color: var(--amber-deep);
+  background: var(--panel-2);
+}
+.dz-icon {
+  font-size: 30px;
+  color: var(--text-faint);
+  margin-bottom: 8px;
+}
+.dz-text {
+  font-size: 14px;
+  color: var(--text-dim);
+}
+.dz-text strong { color: var(--amber); }
+.dz-hint {
+  font-size: 11px;
+  color: var(--text-faint);
+  margin-top: 6px;
+  font-family: var(--mono);
+}
+.dz-file {
+  display: none;
+}
+
+/* 已选文件信息 */
+.picked {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px 14px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-bright);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.picked .pf-name {
+  color: var(--cyan);
+  font-family: var(--mono);
+  word-break: break-all;
+}
+.picked .pf-size {
+  color: var(--text-faint);
+  font-size: 11px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.picked .pf-clear {
+  cursor: pointer;
+  color: var(--red);
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 4px;
+}
+
+/* 选项区 */
+.az-opts {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+.az-opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: all .2s;
+  user-select: none;
+}
+.az-opt:hover { border-color: var(--border-bright); }
+.az-opt input { display: none; }
+.az-opt .opt-box {
+  width: 18px; height: 18px;
+  border: 1.5px solid var(--border-bright);
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: all .2s;
+}
+.az-opt .opt-box::after {
+  content: '';
+  width: 8px; height: 8px;
+  border-radius: 2px;
+  background: var(--amber);
+  transform: scale(0);
+  transition: transform .15s;
+}
+.az-opt input:checked ~ .opt-box {
+  border-color: var(--amber);
+  background: rgba(255,180,84,0.08);
+}
+.az-opt input:checked ~ .opt-box::after { transform: scale(1); }
+.az-opt .opt-info { display: flex; flex-direction: column; gap: 2px; }
+.az-opt .opt-label { font-size: 13px; font-weight: 500; color: var(--text); }
+.az-opt .opt-desc { font-size: 11px; color: var(--text-faint); }
+.az-opt:has(input:checked) {
+  border-color: var(--amber-deep);
+  background: rgba(255,180,84,0.05);
+}
+
+/* 按钮 */
+.az-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 11px 24px;
+  border: none;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all .2s;
+  font-family: var(--sans);
+}
+.az-btn.primary {
+  background: var(--amber);
+  color: #1a1208;
+}
+.az-btn.primary:hover:not(:disabled) {
+  background: var(--amber-bright);
+  box-shadow: 0 0 16px var(--amber-glow);
+}
+.az-btn.primary:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.az-btn.ghost {
+  background: var(--panel-2);
+  color: var(--text-dim);
+  border: 1px solid var(--border-bright);
+}
+.az-btn.ghost:hover { color: var(--text); border-color: var(--text-faint); }
+.az-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+/* 进度 */
+.az-progress {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+  padding: 14px 18px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-bright);
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.az-progress.active { display: flex; }
+.az-spinner {
+  width: 16px; height: 16px;
+  border: 2px solid var(--border-bright);
+  border-top-color: var(--amber);
+  border-radius: 50%;
+  animation: az-spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+@keyframes az-spin { to { transform: rotate(360deg); } }
+
+/* 错误提示 */
+.az-err {
+  display: none;
+  margin-top: 16px;
+  padding: 12px 16px;
+  background: rgba(248,113,113,0.08);
+  border: 1px solid rgba(248,113,113,0.3);
+  border-radius: 8px;
+  color: var(--red);
+  font-size: 13px;
+}
+.az-err.show { display: block; }
+
+/* 结果区 */
+.az-result { display: none; }
+.az-result.show { display: block; }
+
+.az-meta {
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-faint);
+  font-family: var(--mono);
+}
+.az-meta b { color: var(--cyan); font-weight: 500; }
+
+/* 音频播放 */
+.az-audio-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0 4px;
+}
+.az-audio-row audio {
+  flex: 1;
+  height: 36px;
+}
+.az-audio-tag {
+  font-size: 11px;
+  color: var(--text-faint);
+  font-family: var(--mono);
+  width: 70px;
+  flex-shrink: 0;
+}
+
+/* 说话人结果 */
+.spk-best {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  background: var(--panel-2);
+  border-radius: 8px;
+  border-left: 3px solid var(--amber);
+}
+.spk-best-name {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--amber-bright);
+}
+.spk-best-score {
+  font-size: 13px;
+  color: var(--text-dim);
+  font-family: var(--mono);
+}
+.spk-best-tag {
+  margin-left: auto;
+  font-size: 11px;
+  padding: 3px 10px;
+  border-radius: 10px;
+}
+.spk-best-tag.match {
+  background: rgba(134,239,172,0.12);
+  color: var(--green);
+}
+.spk-best-tag.unknown {
+  background: rgba(138,153,171,0.12);
+  color: var(--text-faint);
+}
+
+/* 得分条 */
+.score-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.score-name {
+  width: 90px;
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+.score-bar {
+  flex: 1;
+  height: 10px;
+  background: var(--bg-1);
+  border-radius: 5px;
+  overflow: hidden;
+}
+.score-fill {
+  height: 100%;
+  border-radius: 5px;
+  background: var(--cyan);
+  transition: width .5s ease;
+}
+.score-fill.top { background: var(--amber); }
+.score-val {
+  width: 48px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-family: var(--mono);
+  flex-shrink: 0;
+}
+
+/* 分类结果 */
+.cls-row { margin-bottom: 8px; }
+
+/* 空状态 */
+.az-empty {
+  text-align: center;
+  color: var(--text-faint);
+  font-size: 13px;
+  padding: 20px;
+}
+
+/* 语音转写: 语言选择 */
+.az-asr-lang {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.asr-lang-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: default;
+}
+.asr-lang-opt .opt-label { font-size: 12px; color: var(--text-dim); }
+.az-select {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.az-select:focus { border-color: var(--cyan); outline: none; }
+
+/* 语音转写结果 */
+.asr-result-box {
+  padding: 14px 16px;
+  background: rgba(94,234,212,0.06);
+  border: 1px solid rgba(94,234,212,0.25);
+  border-radius: 8px;
+}
+.asr-result-label {
+  font-size: 11px;
+  color: var(--cyan);
+  letter-spacing: 0.5px;
+  margin-bottom: 8px;
+}
+.asr-result-text {
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.asr-result-file {
+  margin-top: 10px;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-family: var(--mono);
+}
+
+/* 提示条 */
+.az-toast {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 10px 20px;
+  background: var(--panel-3);
+  border: 1px solid var(--border-bright);
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--text);
+  box-shadow: var(--shadow);
+  opacity: 0;
+  transition: opacity .25s, transform .25s;
+  pointer-events: none;
+  z-index: 1000;
+}
+.az-toast.show { opacity: 1; transform: translateX(-50%) translateY(-4px); }
+.az-toast.ok { border-color: var(--amber-deep); color: var(--amber); }
+.az-toast.err { border-color: rgba(248,113,113,0.4); color: var(--red); }
+
+@media (max-width: 720px) {
+  .az-opts { grid-template-columns: 1fr; }
+  .az-wrap { padding: 16px 12px 48px; }
+  .az-header { flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+  .az-title h1 { font-size: 17px; }
+}
