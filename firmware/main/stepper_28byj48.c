@@ -75,14 +75,15 @@ void stepper_init(void)
              STEPPER_IN1_IO, STEPPER_IN2_IO, STEPPER_IN3_IO, STEPPER_IN4_IO);
 }
 
-void stepper_step(int32_t steps, stepper_dir_t dir, uint32_t delay_ms)
+void stepper_step_us(int32_t steps, stepper_dir_t dir, uint32_t delay_us)
 {
     if (!s_inited) {
         ESP_LOGE(TAG, "call stepper_init() first");
         return;
     }
     if (steps <= 0) return;
-    if (delay_ms < 1) delay_ms = 1;
+    /* 下限保护: 再快 28BYJ-48 也跟不上, 只会嗡嗡抖不转 */
+    if (delay_us < 800) delay_us = 800;
 
     int8_t inc = (dir == STEPPER_DIR_CW) ? 1 : -1;
 
@@ -93,7 +94,6 @@ void stepper_step(int32_t steps, stepper_dir_t dir, uint32_t delay_ms)
      * 长时间连续步进时会饿死 IDLE 任务, 触发 task watchdog。
      * 所以每走 ~100 步主动让出 CPU 1 tick, 让 IDLE 有机会喂 watchdog。
      */
-    uint32_t delay_us = delay_ms * 1000;
     for (int32_t i = 0; i < steps; i++) {
         s_cur_phase = (uint8_t)((s_cur_phase + inc) & 0x07);
         set_phase(s_cur_phase);
@@ -107,6 +107,12 @@ void stepper_step(int32_t steps, stepper_dir_t dir, uint32_t delay_ms)
         }
     }
     /* 走完保持最后相位, 有保持力矩; 若希望断电不发热, 调用 stepper_stop() */
+}
+
+void stepper_step(int32_t steps, stepper_dir_t dir, uint32_t delay_ms)
+{
+    if (delay_ms < 1) delay_ms = 1;
+    stepper_step_us(steps, dir, delay_ms * 1000);
 }
 
 void stepper_rotate(float angle_deg, uint32_t delay_ms)

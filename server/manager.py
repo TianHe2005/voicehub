@@ -27,17 +27,27 @@ from typing import Optional
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np
-from localizer import SoundLocalizer, DoaResult
-from localizer7 import SoundLocalizer7, DoaResult7
-from beamformer import Beamformer7
-from square4 import Square4Processor
-from tcp_client import MicTcpClient, FrameMeta, StreamInfo, scan_devices, DEFAULT_PORT
-from audio_classifier import AudioClassifier
-from speaker_recognizer import SpeakerRecognizer
-from noise_suppressor import NoiseSuppressor
-from asr_recognizer import AsrRecognizer, normalize_language
-from db import SpeakerDB
-from speaker_tracker import SpeakerTracker
+from core.localizer import SoundLocalizer, DoaResult
+import core.localizer7 as localizer7
+from core.localizer7 import SoundLocalizer7, DoaResult7
+from core.beamformer import Beamformer7
+from core.square4 import Square4Processor
+from comm.tcp_client import MicTcpClient, FrameMeta, StreamInfo, scan_devices, DEFAULT_PORT
+from models.audio_classifier import AudioClassifier
+from models.bird_detector import BirdDetector
+from models.speaker_recognizer import SpeakerRecognizer
+from models.noise_suppressor import NoiseSuppressor
+from models.asr_recognizer import AsrRecognizer, normalize_language
+from db.speaker_db import SpeakerDB
+from tracker.speaker_tracker import SpeakerTracker
+
+# 新 DSP 处理链 (AEC/ANC/AGC/波形约束) —— 可选, 默认关闭
+try:
+    from dsp import (DspPipeline, PipelineConfig, AecConfig, AncConfig,
+                     AgcConfig, ConstraintConfig)
+    _DSP_AVAILABLE = True
+except Exception:
+    _DSP_AVAILABLE = False
 
 # 录制文件目录
 RECORDINGS_DIR = Path(__file__).resolve().parent / "recordings"
@@ -54,6 +64,8 @@ class SessionManager:
         # 连接参数
         self.host = ""
         self.port = DEFAULT_PORT
+        self.transport = "tcp"      # "tcp" | "usb"
+        self.serial_port = ""       # usb 模式下的 COM 口, 如 COM5
         self.win_frames = 4
         self.vad_db = 4.0
         self.invert = False
@@ -85,8 +97,10 @@ class SessionManager:
         self._lock7 = threading.Lock()
         self.host7 = ""
         self.port7 = DEFAULT_PORT
-        self.win_frames7 = 2
-        self.vad_db7 = 4.0
+        self.transport7 = "tcp"     # "tcp" | "usb"
+        self.serial_port7 = ""      # usb 模式下的 COM 口
+        self.win_frames7 = 6
+        self.vad_db7 = 2.0
         self.invert7 = False
         self.state7 = "idle"     # idle|connecting|connected|streaming|error|closed
         self.status_msg7 = ""
@@ -149,6 +163,23 @@ class SessionManager:
             "duration": 0.0, "infer_ms": 0.0, "ts": 0.0,
         }
 
+        # -------------------- 鸟叫检测门控 (BirdNET) --------------------
+        # 开启后只有检测到鸟叫才输出方位 (前端雷达/电机), 其余声音一律屏蔽
+        self.bird_detector = BirdDetector()
+        self.bird_enabled = False
+        self.bird_threshold = 0.25          # 鸟叫置信度阈值
+        self.bird_interval = 1.0            # 检测间隔 (秒)
+        self.bird_hangover = 4.0            # 命中后保持定位门控的秒数
+        self._bird_thread: Optional[threading.Thread] = None
+        self._bird_stop = threading.Event()
+        self._bird_gate_active = False      # 当前是否允许输出定位
+        self._bird_last_hit_ts = 0.0        # 上次命中鸟叫的时间
+        self._last_bird: dict = {
+            "ok": False, "msg": "未开始检测", "bird_score": 0.0,
+            "species": "", "scientific": "", "top": [],
+            "infer_ms": 0.0, "duration": 0.0, "ts": 0.0,
+        }
+
         # -------------------- 说话人识别 --------------------
         self.recognizer = SpeakerRecognizer()
         self.speaker_enabled = False           # 是否启用说话人识别
@@ -198,6 +229,69 @@ class SessionManager:
         self.tracker = SpeakerTracker(self.recognizer, self.db)
         self.tracker._on_calib_done = self._on_calib_done
 
+        # -------------------- DSP 处理链 (AEC / ANC / AGC / 波形约束) --------------------
+        # 默认关闭, 不影响现有功能; 通过 configure_dsp() 动态开启
+        self.dsp_available = _DSP_AVAILABLE
+        self._dsp_pipeline = None
+        self.dsp_enabled = False
+        self.dsp_cfg = {
+            "enable_aec": False, "enable_anc": False,
+            "enable_agc": False, "enable_constraint": False,
+            "enable_beamform": False,
+        }
+
+    # -------------------- DSP 处理链管理 --------------------
+    def configure_dsp(self, enabled: Optional[bool] = None,
+                      **stage_cfg) -> dict:
+        """配置 DSP 处理链
+
+        enabled: 总开关 (None = 保持当前)
+        stage_cfg: 可选, 各阶段开关如 enable_aec=True, enable_agc=True 等
+        """
+        if not self.dsp_available:
+            return {"ok": False, "msg": "DSP 模块不可用 (需 numpy)",
+                    "dsp_available": False}
+
+        if enabled is not None:
+            self.dsp_enabled = bool(enabled)
+        for k, v in stage_cfg.items():
+            if k in self.dsp_cfg and v is not None:
+                self.dsp_cfg[k] = bool(v)
+
+        if self.dsp_enabled:
+            num_mics = 4
+            stream_fs = 48000
+            if self.stream_info is not None and self.stream_info.sample_rate:
+                stream_fs = self.stream_info.sample_rate
+            pcfg = PipelineConfig(
+                num_mics=num_mics,
+                fs=stream_fs,
+                frame_size=1024,
+                enable_aec=self.dsp_cfg["enable_aec"],
+                enable_anc=self.dsp_cfg["enable_anc"],
+                enable_agc=self.dsp_cfg["enable_agc"],
+                enable_constraint=self.dsp_cfg["enable_constraint"],
+                enable_beamform=self.dsp_cfg["enable_beamform"],
+            )
+            self._dsp_pipeline = DspPipeline(pcfg)
+        else:
+            if self._dsp_pipeline is not None:
+                try:
+                    self._dsp_pipeline.reset()
+                except Exception:
+                    pass
+            self._dsp_pipeline = None
+
+        return {
+            "ok": True, "dsp_available": self.dsp_available,
+            "enabled": self.dsp_enabled, "config": dict(self.dsp_cfg),
+        }
+
+    def dsp_status(self) -> dict:
+        if self._dsp_pipeline is not None:
+            return self._dsp_pipeline.status()
+        return {"enabled": False, "dsp_available": self.dsp_available}
+
     # -------------------- WebSocket 管理 --------------------
     def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -211,12 +305,18 @@ class SessionManager:
     # -------------------- 连接控制 --------------------
     def connect(self, host: str, port: int = DEFAULT_PORT,
                 win_frames: int = 4, vad_db: float = 4.0,
-                invert: bool = False) -> dict:
+                invert: bool = False,
+                transport: str = "tcp", serial_port: str = "",
+                baudrate: int = 115200) -> dict:
         with self._lock:
             if self._client and self._client.running:
                 return {"ok": False, "msg": "已有活跃连接, 请先断开"}
+            if transport in ("usb", "serial") and not serial_port:
+                return {"ok": False, "msg": "串口模式需要指定串口 (如 COM5)"}
             self.host = host
             self.port = port
+            self.transport = transport
+            self.serial_port = serial_port
             self.win_frames = win_frames
             self.vad_db = vad_db
             self.invert = invert
@@ -225,11 +325,26 @@ class SessionManager:
                 win_frames=win_frames, vad_db=vad_db, invert=invert)
             # 同步缓存的人声 VAD 开关到新 localizer
             self._localizer.set_voice_vad_enabled(self.voice_vad_enabled)
-            self._client = MicTcpClient(
-                host=host, port=port,
-                on_frame=self._on_frame,
-                on_status=self._on_status,
-            )
+            # 鸟叫门控在重连后继续生效: 清空旧音频并重启检测线程
+            self._bird_gate_active = False
+            if self.bird_enabled:
+                self.bird_detector.clear_buffer()
+                self._start_bird_thread()
+            if transport in ("usb", "serial"):
+                # 串口: ESP32 原生 USB 虚拟串口 (固件 usb_mic4.c) 或
+                # 外接 USB 转串口桥 CH340/CH343/CH350 (固件 mic_stream_uart.c)
+                from usb_serial_client import MicUsbSerialClient
+                self._client = MicUsbSerialClient(
+                    port=serial_port, baudrate=baudrate,
+                    on_frame=self._on_frame,
+                    on_status=self._on_status,
+                )
+            else:
+                self._client = MicTcpClient(
+                    host=host, port=port,
+                    on_frame=self._on_frame,
+                    on_status=self._on_status,
+                )
             self.stream_info = None
             self.frames = 0
             self.lost = 0
@@ -237,6 +352,8 @@ class SessionManager:
             self.t0 = time.time()
             self._last_result = None
             self._client.start()
+            if transport in ("usb", "serial"):
+                return {"ok": True, "msg": f"正在打开串口 {serial_port} @ {baudrate}"}
             return {"ok": True, "msg": f"正在连接 {host}:{port}"}
 
     def disconnect(self) -> dict:
@@ -252,6 +369,12 @@ class SessionManager:
                 self._stop_speaker_thread()
                 self.recognizer.clear_buffer()
                 self.speaker_enabled = False
+            except Exception:
+                pass
+            try:
+                self._stop_bird_thread()
+                self.bird_detector.clear_buffer()
+                self._bird_gate_active = False
             except Exception:
                 pass
             try:
@@ -309,14 +432,24 @@ class SessionManager:
 
     # -------------------- 7麦定位连接控制 (与 4 麦路径互不影响) --------------------
     def connect7(self, host: str, port: int = DEFAULT_PORT,
-                 win_frames: int = 2, vad_db: float = 4.0,
-                 invert: bool = False) -> dict:
-        """连接 6+1 圆阵 7 麦设备 (8ch/48kHz/16bit/每帧1024样本)"""
+                 win_frames: int = 6, vad_db: float = 2.0,
+                 invert: bool = False,
+                 transport: str = "tcp", serial_port: str = "",
+                 baudrate: int = 115200) -> dict:
+        """连接 6+1 圆阵 7 麦设备 (8ch/48kHz/16bit/每帧1024样本)
+
+        transport="tcp": WiFi/TCP (s3_7mic_wifi)
+        transport="usb": ESP32-S3 原生 USB 虚拟串口 (s3_7mic_usb), 波特率忽略
+        """
         with self._lock7:
             if self._client7 and self._client7.running:
                 return {"ok": False, "msg": "7麦定位已有活跃连接, 请先断开"}
+            if transport in ("usb", "serial") and not serial_port:
+                return {"ok": False, "msg": "USB 模式需要指定串口 (如 COM5)"}
             self.host7 = host
             self.port7 = port
+            self.transport7 = transport
+            self.serial_port7 = serial_port
             self.win_frames7 = win_frames
             self.vad_db7 = vad_db
             self.invert7 = invert
@@ -328,13 +461,24 @@ class SessionManager:
                 radius_m=localizer7.R7, fs=localizer7.FS7,
                 win_frames=2, hop_frames=1, algo="mvdr",
             )
-            self._client7 = MicTcpClient(
-                host=host, port=port,
-                on_frame=self._on_frame7,
-                on_status=self._on_status7,
-                channels=8, frame_samples=1024,
-                bits=0,   # 自适应: 接受固件声明的 bits (16 或 24)
-            )
+            if transport in ("usb", "serial"):
+                # 原生 USB 虚拟串口: 与 WiFi 版帧协议一致, 仅传输层不同
+                from usb_serial_client import MicUsbSerialClient
+                self._client7 = MicUsbSerialClient(
+                    port=serial_port, baudrate=baudrate,
+                    on_frame=self._on_frame7,
+                    on_status=self._on_status7,
+                    channels=8, frame_samples=1024,
+                    bits=0,   # 自适应: 接受固件声明的 bits (本 USB 固件为 16)
+                )
+            else:
+                self._client7 = MicTcpClient(
+                    host=host, port=port,
+                    on_frame=self._on_frame7,
+                    on_status=self._on_status7,
+                    channels=8, frame_samples=1024,
+                    bits=0,   # 自适应: 接受固件声明的 bits (16 或 24)
+                )
             self.stream_info7 = None
             self.frames7 = 0
             self.lost7 = 0
@@ -342,6 +486,8 @@ class SessionManager:
             self.t07 = time.time()
             self._last_result7 = None
             self._client7.start()
+            if transport in ("usb", "serial"):
+                return {"ok": True, "msg": f"正在打开 7麦 USB 串口 {serial_port}"}
             return {"ok": True, "msg": f"正在连接 7麦设备 {host}:{port}"}
 
     def disconnect7(self) -> dict:
@@ -463,6 +609,8 @@ class SessionManager:
             "msg": self.status_msg7,
             "host": self.host7,
             "port": self.port7,
+            "transport": self.transport7,
+            "serial_port": self.serial_port7,
             "stream": ({"sample_rate": self.stream_info7.sample_rate,
                         "channels": self.stream_info7.channels,
                         "bits": self.stream_info7.bits}
@@ -698,6 +846,105 @@ class SessionManager:
             # 扣除推理耗时, 保证实际间隔 ~interval 秒
             sleep_for = max(0.05, self.classifier_interval - elapsed)
             self._classifier_stop.wait(sleep_for)
+
+    # -------------------- 鸟叫检测门控控制 --------------------
+    def configure_bird(self, enabled: Optional[bool] = None,
+                       threshold: Optional[float] = None,
+                       interval: Optional[float] = None,
+                       hangover: Optional[float] = None) -> dict:
+        """配置鸟叫门控: 启停 / 置信度阈值 / 检测间隔 / 保持时长"""
+        was_enabled = self.bird_enabled
+        if enabled is not None:
+            self.bird_enabled = bool(enabled)
+        if threshold is not None:
+            self.bird_threshold = max(0.01, min(0.99, float(threshold)))
+        if interval is not None:
+            self.bird_interval = max(0.3, min(10.0, float(interval)))
+        if hangover is not None:
+            self.bird_hangover = max(0.0, min(30.0, float(hangover)))
+
+        if self.bird_enabled:
+            # 仅在首次开启时清空旧音频; 调阈值/间隔不打断检测
+            if not was_enabled:
+                self.bird_detector.clear_buffer()
+                self._bird_gate_active = False
+            self.bird_detector.preload()
+            self._start_bird_thread()
+        else:
+            self._stop_bird_thread()
+            self._bird_gate_active = False
+
+        return {"ok": True, **self.bird_status()}
+
+    def bird_status(self) -> dict:
+        return {
+            "enabled": self.bird_enabled,
+            "threshold": self.bird_threshold,
+            "interval": self.bird_interval,
+            "hangover": self.bird_hangover,
+            "active": bool(self._bird_gate_active),
+            "model_ready": self.bird_detector.model_ready,
+            "load_error": self.bird_detector.load_error or "",
+            "runtime": self.bird_detector.runtime,
+            "buffer_seconds": round(
+                self.bird_detector.buffer_duration_seconds(), 2),
+            "last": (self._last_bird if self._last_bird.get("ts") else None),
+        }
+
+    def _start_bird_thread(self) -> None:
+        if self._bird_thread is not None and self._bird_thread.is_alive():
+            return
+        self._bird_stop.clear()
+        t = threading.Thread(target=self._bird_loop,
+                             name="BirdDetector", daemon=True)
+        self._bird_thread = t
+        t.start()
+
+    def _stop_bird_thread(self) -> None:
+        self._bird_stop.set()
+        t = self._bird_thread
+        if t is not None and t.is_alive():
+            t.join(timeout=2.0)
+        self._bird_thread = None
+
+    def _bird_loop(self) -> None:
+        """后台线程: 每隔 `bird_interval` 秒对最新 3 秒跑一次 BirdNET"""
+        self._bird_stop.wait(min(0.3, self.bird_interval))
+        while not self._bird_stop.is_set():
+            t0 = time.perf_counter()
+            try:
+                self.bird_detector.preload()
+                if self.bird_detector.ready:
+                    res = self.bird_detector.classify()
+                    self._last_bird = res
+                    now = time.time()
+                    if (res.get("ok")
+                            and float(res.get("bird_score") or 0)
+                            >= self.bird_threshold):
+                        self._bird_last_hit_ts = now
+                    self._bird_gate_active = (
+                        now - self._bird_last_hit_ts) < self.bird_hangover
+                    self._broadcast({
+                        "type": "bird_detection",
+                        "ok": res["ok"],
+                        "msg": res.get("msg", ""),
+                        "bird_score": res.get("bird_score", 0.0),
+                        "species": res.get("species", ""),
+                        "scientific": res.get("scientific", ""),
+                        "top": res.get("top", []),
+                        "active": self._bird_gate_active,
+                        "threshold": self.bird_threshold,
+                        "infer_ms": res.get("infer_ms", 0.0),
+                        "ts": res.get("ts", now),
+                    })
+                else:
+                    # 缓冲未满 3 秒: 不允许定位, 避免补零导致误判
+                    self._bird_gate_active = False
+            except Exception as e:
+                print(f"[SessionManager] 鸟叫检测线程异常: {e}",
+                      file=sys.stderr)
+            elapsed = time.perf_counter() - t0
+            self._bird_stop.wait(max(0.05, self.bird_interval - elapsed))
 
     # -------------------- 说话人识别控制 --------------------
     def configure_speaker(self, enabled: Optional[bool] = None,
@@ -1524,12 +1771,20 @@ class SessionManager:
             "msg": msg,
             "host": self.host,
             "port": self.port,
+            "transport": self.transport,
+            "serial_port": self.serial_port,
         })
 
     def _on_frame(self, per_channel, meta: FrameMeta,
                   stream_info: StreamInfo) -> None:
         if self.stream_info is None:
             self.stream_info = stream_info
+        # 采样率可能随固件配置变化 (CH340 16kHz / CH343 48kHz), 同步定位器换算系数
+        try:
+            if self._localizer is not None and stream_info.sample_rate:
+                self._localizer.set_fs(stream_info.sample_rate)
+        except Exception:
+            pass
         # 统计从 TCP 客户端取
         if self._client:
             self.frames = self._client.frames
@@ -1550,6 +1805,7 @@ class SessionManager:
         # 判断是否需要单声道 (降噪或任一下游模块启用)
         need_mono = (self.denoise_enabled
                      or self.classifier_enabled
+                     or self.bird_enabled
                      or self.speaker_enabled
                      or self.asr_enabled
                      or self.tracker.enabled)
@@ -1562,6 +1818,18 @@ class SessionManager:
                 mono_raw = per_channel.mean(axis=0).astype(np.float32)
             except Exception:
                 mono_raw = None
+
+        # ===================== DSP 处理链 (AEC/ANC/AGC/约束) =====================
+        # 定位器 (GCC-PHAT) 吃原始 per_channel, 不受 DSP 处理影响;
+        # DSP 管线处理后的 mono 用于降噪/分类/识别/录制等下游模块。
+        dsp_mono = None
+        if self.dsp_enabled and self._dsp_pipeline is not None:
+            try:
+                enhanced = self._dsp_pipeline.process(per_channel)
+                if enhanced is not None and enhanced.size > 0:
+                    dsp_mono = enhanced.reshape(-1).astype(np.float32)
+            except Exception:
+                dsp_mono = None
 
         if self.denoise_enabled:
             # 非阻塞入队, 立即返回
@@ -1590,6 +1858,13 @@ class SessionManager:
                 if self.asr_enabled:
                     self.asr.ingest_frame(mono_raw)
 
+        # 鸟叫检测: 始终吃原始单声道 (降噪会削弱高频鸟鸣特征)
+        if self.bird_enabled and mono_raw is not None:
+            try:
+                self.bird_detector.ingest_frame(mono_raw)
+            except Exception:
+                pass
+
         # 录制写入 (每帧, 不受广播限频影响, 保证音频完整)
         if self.recording:
             self._write_frame_to_wav(per_channel)
@@ -1599,11 +1874,18 @@ class SessionManager:
 
         # 定位
         result = self._localizer.ingest_frame(per_channel)
+        # 鸟叫门控: 开启后未检测到鸟叫时, 清空定位输出 (雷达/电机都不动)
+        bird_gated = self.bird_enabled and not self._bird_gate_active
+        if bird_gated:
+            result.vad_active = False
+            result.confidence = 0.0
+            result.is_speech = False
+            result.voice_prob = 0.0
         self._last_result = result
 
         # 多说话人跟踪: 每帧喂 DOA 结果 + 单声道给 tracker
         # (tracker 内部仅在人声帧聚类, 静音帧只清理超时槽位)
-        if self.tracker.enabled:
+        if self.tracker.enabled and not bird_gated:
             try:
                 self.tracker.update(result, mono_raw)
             except Exception:
@@ -1676,11 +1958,18 @@ class SessionManager:
             "active_speakers": (self.tracker.get_active_speakers()
                                  if self.tracker.enabled else []),
             "tracker_enabled": bool(self.tracker.enabled),
+            # 鸟叫门控 (前端雷达/状态同步)
+            "bird_enabled": bool(self.bird_enabled),
+            "bird_active": bool(self._bird_gate_active),
+            "bird_score": round(float(
+                self._last_bird.get("bird_score") or 0.0), 3),
+            "bird_species": self._last_bird.get("species", ""),
         }
         self._broadcast(payload)
 
         # ---- 下行推送给 ESP32 驱动步进电机 (节流) ----
-        if self._client is not None and result.window_ready:
+        if (self._client is not None and result.window_ready
+                and not bird_gated):
             az = float(result.az_deg)
             d_az = abs((az - self._last_az_push + 180.0) % 360.0 - 180.0)
             if (d_az >= self.az_push_min_delta
@@ -1723,6 +2012,8 @@ class SessionManager:
             "msg": self.status_msg,
             "host": self.host,
             "port": self.port,
+            "transport": self.transport,
+            "serial_port": self.serial_port,
             "stream": ({"sample_rate": self.stream_info.sample_rate,
                         "channels": self.stream_info.channels,
                         "bits": self.stream_info.bits}
@@ -1749,6 +2040,8 @@ class SessionManager:
             "last": (_to_dict(self._last_result) if self._last_result else None),
             # 音频分类器
             "classifier": self.classifier_status(),
+            # 鸟叫检测门控
+            "bird": self.bird_status(),
             # 说话人识别
             "speaker": self.speaker_status(),
             # 语音识别

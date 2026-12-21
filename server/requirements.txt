@@ -1,8 +1,10 @@
-# 4MIC 声源定位上位机后端依赖
+# ---- 4MIC 声源定位上位机后端依赖 ----
 fastapi>=0.110
 uvicorn[standard]>=0.27
 numpy>=1.24
 pydantic>=2.0
+# USB 免驱虚拟串口 (固件 usb_mic4.c) 接收
+pyserial>=3.5
 
 # ---- 音频分类 (CLAP zero-shot) ----
 transformers>=4.36
@@ -11,6 +13,10 @@ librosa>=0.10
 # PyTorch (transformers 依赖; 如需 GPU 加速请自行按 CUDA 版本重装)
 torch>=2.0
 torchaudio>=2.0
+
+# ---- 鸟叫定位门控 (BirdNET v2.4 TFLite) ----
+# Windows 有官方 wheel, 导入快; 无需安装完整 TensorFlow
+ai-edge-litert>=2.1
 
 # ---- 说话人识别 (CAM++) ----
 modelscope>=1.39

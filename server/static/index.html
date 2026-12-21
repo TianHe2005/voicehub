@@ -37,18 +37,48 @@
     <section class="panel">
       <div class="panel-head"><span class="panel-title">连接 <span class="accent">/</span> 设备</span></div>
       <div class="panel-body">
-        <div class="field">
-          <label>ESP32 IP 地址</label>
-          <input class="input" id="host" placeholder="192.168.1.100">
-        </div>
-        <div class="row">
-          <div class="field" style="flex:0 0 90px">
-            <label>端口</label>
-            <input class="input" id="port" type="number" value="8888">
+        <div class="row" style="margin-bottom:8px;gap:6px;align-items:center">
+          <label style="font-size:12px;color:var(--text-dim);margin-right:4px">传输方式</label>
+          <div class="btn-group" id="connTransport" role="group">
+            <button type="button" class="btn active" data-tr="tcp">TCP</button>
+            <button type="button" class="btn" data-tr="serial">串口</button>
           </div>
+        </div>
+        <div id="tcpFields">
           <div class="field">
-            <label>窗口帧数</label>
-            <input class="input" id="win" type="number" value="4" min="2" max="16">
+            <label>ESP32 IP 地址</label>
+            <input class="input" id="host" placeholder="192.168.1.100">
+          </div>
+          <div class="row">
+            <div class="field" style="flex:0 0 90px">
+              <label>端口</label>
+              <input class="input" id="port" type="number" value="8888">
+            </div>
+            <div class="field" style="flex:1">
+              <label>窗口帧数</label>
+              <input class="input" id="win" type="number" value="4" min="2" max="16">
+            </div>
+          </div>
+        </div>
+        <div id="serialFields" style="display:none">
+          <div class="row">
+            <div class="field" style="flex:1">
+              <label>串口</label>
+              <select class="input" id="serialPort"></select>
+            </div>
+            <div class="field" style="flex:0 0 44px">
+              <label>&nbsp;</label>
+              <button class="btn" id="serialRefresh" type="button" title="刷新串口列表">↻</button>
+            </div>
+          </div>
+          <div class="row">
+            <div class="field" style="flex:0 0 110px">
+              <label>波特率</label>
+              <input class="input" id="baudrate" type="number" value="4000000" min="1200" step="1">
+            </div>
+          </div>
+          <div style="font-size:11px;color:var(--text-dim);margin:2px 0 8px;line-height:1.4">
+            板载 CH343P 走右侧 Type-C 口。固件 4000000 (4Mbaud, 原始 48kHz)，上位机必须一致。烧录前若已有旧 sdkconfig，请删除后重新生成。
           </div>
         </div>
         <div class="btn-group" style="margin-bottom: 10px;">
@@ -210,6 +240,42 @@
     <section class="panel trail-card">
       <div class="panel-head"><span class="panel-title">DOA 历史 <span class="accent">/</span> 余辉</span></div>
       <canvas id="trail"></canvas>
+    </section>
+
+    <!-- 鸟叫定位面板 (BirdNET) -->
+    <section class="panel classifier-card">
+      <div class="panel-head">
+        <span class="panel-title">鸟叫定位 <span class="accent">/</span> BirdNET</span>
+        <label class="classifier-toggle" title="开启后仅检测到鸟叫时才输出方位">
+          <input type="checkbox" id="birdEnabled">
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+        </label>
+      </div>
+      <div class="panel-body">
+        <div class="classifier-status" id="birdStatus">
+          <span class="cs-dot"></span>
+          <span class="cs-text" id="birdStatusText">模型未加载</span>
+          <span class="cs-interval" id="birdIntervalText">每 1.0s</span>
+        </div>
+
+        <div class="classifier-interval-wrap">
+          <span class="ci-label">置信度阈值</span>
+          <input type="range" id="birdThreshold" class="vad-slider" min="0.05" max="0.9" step="0.05" value="0.25">
+          <span class="ci-val" id="birdThresholdVal">0.25</span>
+        </div>
+
+        <div class="classifier-interval-wrap">
+          <span class="ci-label">检测间隔</span>
+          <input type="range" id="birdInterval" class="vad-slider" min="0.5" max="5" step="0.5" value="1">
+          <span class="ci-val" id="birdIntervalVal">1.0 s</span>
+        </div>
+
+        <div class="classifier-results" id="birdResults">
+          <div class="cl-empty">开启后仅在检测到鸟叫时输出方位</div>
+        </div>
+
+        <div class="classifier-msg" id="birdMsg" style="display:none;"></div>
+      </div>
     </section>
 
     <!-- 音频分类识别面板 -->
@@ -394,5 +460,15 @@
 
 <!-- ES Modules 入口: 浏览器原生支持, 无需构建工具 -->
 <script type="module" src="/static/js/main.js"></script>
+<script>
+  // 自检: 若页面里的 main.js 是旧缓存, 鸟叫面板不会初始化, 这里明确提示
+  window.addEventListener('load', function () {
+    setTimeout(function () {
+      if (window.__BIRD_UI_READY__) return;
+      var el = document.getElementById('birdStatusText');
+      if (el) el.textContent = '前端脚本未更新, 请按 Ctrl+F5 刷新';
+    }, 1500);
+  });
+</script>
 </body>
 </html>

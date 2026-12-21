@@ -1,0 +1,13 @@
+# main component Kconfig
+# 网络传输方案选择: WiFi (默认) 或 W5500 SPI-Ethernet
+menu "Network Interface"
+
+config USE_W5500_ETH
+    bool "Use W5500 SPI-Ethernet (instead of WiFi)"
+    default n
+    help
+        选 Y 则启用 W5500 有线以太网 (SPI 40MHz), TCP server 跑在 RJ45 网口上.
+        选 N (默认) 则走 ESP32-S3 内置 WiFi STA.
+        编译二选一, 不能并存.
+
+endmenu

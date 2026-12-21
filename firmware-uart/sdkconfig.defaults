@@ -1,0 +1,19 @@
+# 此文件在 sdkconfig 首次生成(或删除旧 sdkconfig 后重新编译)时生效
+# 主任务栈加大 (编解码 + UART 推流 + W5500 ETH)
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+# 数据走 UART0 (GPIO43/44) -> 板载 CH343P 右侧 Type-C。
+# UART0 全给数据, console 日志改走 USB Serial/JTAG (左侧 Type-C),
+# 避免 ESP_LOGI 文本混入 PCM 流。不需要日志时可不插左侧线。
+# CONFIG_ESP_CONSOLE_UART_DEFAULT is not set
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# 关闭 bootloader 日志, 避免开机阶段 UART0 输出混入数据流 (上位机靠 magic 也能重同步)
+CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y
+
+# ---- W5500 SPI-Ethernet (新增) ----
+CONFIG_ETH_USE_SPI_ETHERNET=y
+CONFIG_ETH_SPI_ETHERNET_W5500=y
+CONFIG_LWIP_NETIF_API=y
+CONFIG_LWIP_DHCP=y
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768
+CONFIG_LWIP_TCP_WND_DEFAULT=32768
+CONFIG_SPI_MASTER=y

@@ -40,7 +40,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from manager import manager
-from tcp_client import DEFAULT_PORT
+from comm.tcp_client import DEFAULT_PORT
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -58,6 +58,10 @@ async def lifespan(app: FastAPI):
     # 关闭前停止所有后台线程
     try:
         manager.configure_classifier(enabled=False)
+    except Exception:
+        pass
+    try:
+        manager.configure_bird(enabled=False)
     except Exception:
         pass
     try:
@@ -81,6 +85,23 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="4MIC 声源定位上位机", lifespan=lifespan)
 
+
+@app.middleware("http")
+async def no_cache_frontend(request: Request, call_next):
+    """前端 HTML/JS/CSS 禁止缓存
+
+    否则新增面板后浏览器仍用旧 main.js, 页面会停留在 HTML 初始文案
+    (例如鸟叫面板一直显示"模型未加载"、开关点了没反应)。
+    """
+    response = await call_next(request)
+    path = request.url.path.lower()
+    if path == "/" or path.endswith((".html", ".js", ".css")):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
+
 # 静态资源 (html=True 允许目录索引)
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
@@ -88,11 +109,17 @@ if STATIC_DIR.exists():
 
 # ===================== 数据模型 =====================
 class ConnectReq(BaseModel):
-    host: str
+    host: str = ""
     port: int = DEFAULT_PORT
     win_frames: int = 4
     vad_db: float = 4.0
     invert: bool = False
+    # transport: "tcp" | "serial" | "usb"
+    #   serial/usb 走串口: ESP32 原生 USB 虚拟串口 (固件 usb_mic4.c)
+    #   或外接 USB 转串口桥 CH340/CH343/CH350 (固件 mic_stream_uart.c), 波特率需与固件一致
+    transport: str = "tcp"
+    serial_port: str = ""
+    baudrate: int = 115200
 
 
 class ScanReq(BaseModel):
@@ -100,12 +127,19 @@ class ScanReq(BaseModel):
 
 
 class Connect7Req(BaseModel):
-    """7麦定位 (6+1 圆阵) 连接请求"""
-    host: str
+    """7麦定位 (6+1 圆阵) 连接请求
+
+    transport="tcp": WiFi/TCP (s3_7mic_wifi)
+    transport="usb": ESP32-S3 原生 USB 虚拟串口 (s3_7mic_usb), 波特率忽略
+    """
+    host: str = ""
     port: int = DEFAULT_PORT
     win_frames: int = 2
     vad_db: float = 4.0
     invert: bool = False
+    transport: str = "tcp"
+    serial_port: str = ""
+    baudrate: int = 115200
 
 
 class VadReq(BaseModel):
@@ -153,6 +187,14 @@ class ClassifierConfigReq(BaseModel):
     labels: list[str] | None = None
 
 
+class BirdConfigReq(BaseModel):
+    """鸟叫门控配置 (BirdNET): 仅检测到鸟叫时输出定位"""
+    enabled: bool | None = None
+    threshold: float | None = None    # 鸟叫置信度阈值 0.01~0.99
+    interval: float | None = None     # 检测间隔秒 0.3~10
+    hangover: float | None = None     # 命中后保持定位的秒数 0~30
+
+
 class SpeakerConfigReq(BaseModel):
     """说话人识别配置"""
     enabled: bool | None = None
@@ -175,6 +217,36 @@ class SessionReq(BaseModel):
 class DenoiseConfigReq(BaseModel):
     """降噪配置"""
     mode: str | None = None  # 'off' / 'sequential' / 'parallel'
+
+
+# ===================== DSP 处理链 (AEC / ANC / AGC / 波形约束) =====================
+class DspConfigReq(BaseModel):
+    """DSP 处理链配置 (各阶段可独立开关)"""
+    enabled: bool | None = None
+    enable_aec: bool | None = False          # 回声消除 (需要扬声器参考)
+    enable_anc: bool | None = False          # 自适应降噪 (4麦融合维纳滤波)
+    enable_agc: bool | None = False          # 自动增益控制 (多频段)
+    enable_constraint: bool | None = False   # 波形约束 (峰值/频谱/THD)
+    enable_beamform: bool | None = False     # 内置波束成形 (Square4 4麦)
+
+
+@app.get("/api/dsp/status")
+async def api_dsp_status():
+    """查询 DSP 处理链状态 + 各阶段统计"""
+    return JSONResponse({"ok": True, **manager.dsp_status()})
+
+
+@app.post("/api/dsp/config")
+async def api_dsp_config(req: DspConfigReq):
+    """配置 DSP 处理链 (总开关 + 各阶段开关)"""
+    return JSONResponse(manager.configure_dsp(
+        enabled=req.enabled,
+        enable_aec=req.enable_aec,
+        enable_anc=req.enable_anc,
+        enable_agc=req.enable_agc,
+        enable_constraint=req.enable_constraint,
+        enable_beamform=req.enable_beamform,
+    ))
 
 
 class AsrConfigReq(BaseModel):
@@ -217,12 +289,26 @@ async def api_status():
 
 @app.post("/api/connect")
 async def api_connect(req: ConnectReq):
-    """连接 ESP32"""
+    """连接 ESP32 (TCP 或串口: 原生 USB 虚拟串口 / 外接 CH340/CH343/CH350)"""
     result = manager.connect(
         host=req.host, port=req.port,
         win_frames=req.win_frames, vad_db=req.vad_db, invert=req.invert,
+        transport=req.transport, serial_port=req.serial_port,
+        baudrate=req.baudrate,
     )
     return JSONResponse(result)
+
+
+@app.get("/api/serial/ports")
+async def api_serial_ports():
+    """列出本机串口, 供前端选择 ESP32 的免驱 USB 串口"""
+    try:
+        from usb_serial_client import list_serial_ports, auto_detect_port
+        return JSONResponse({"ok": True, "ports": list_serial_ports(),
+                             "auto": auto_detect_port()})
+    except Exception as e:
+        return JSONResponse({"ok": False, "msg": f"需要安装 pyserial: {e}",
+                             "ports": [], "auto": None})
 
 
 @app.post("/api/disconnect")
@@ -268,6 +354,25 @@ async def api_classifier_config(req: ClassifierConfigReq):
         enabled=req.enabled,
         interval=req.interval,
         labels=req.labels,
+    )
+    return JSONResponse(result)
+
+
+# ===================== 鸟叫门控 API (BirdNET) =====================
+@app.get("/api/bird/config")
+async def api_bird_status():
+    """查询鸟叫门控配置 + 最近一次检测结果"""
+    return JSONResponse({"ok": True, **manager.bird_status()})
+
+
+@app.post("/api/bird/config")
+async def api_bird_config(req: BirdConfigReq):
+    """启停 / 调整鸟叫置信度阈值、检测间隔、保持时长"""
+    result = manager.configure_bird(
+        enabled=req.enabled,
+        threshold=req.threshold,
+        interval=req.interval,
+        hangover=req.hangover,
     )
     return JSONResponse(result)
 
@@ -598,6 +703,8 @@ async def api_localize7_connect(req: Connect7Req):
     result = manager.connect7(
         host=req.host, port=req.port,
         win_frames=req.win_frames, vad_db=req.vad_db, invert=req.invert,
+        transport=req.transport, serial_port=req.serial_port,
+        baudrate=req.baudrate,
     )
     return JSONResponse(result)
 

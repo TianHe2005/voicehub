@@ -1,0 +1,16 @@
+# 此文件在 sdkconfig 首次生成(或删除旧 sdkconfig 后重新编译)时生效
+# 目标芯片: ESP32-S3 (也可执行 idf.py set-target esp32s3)
+CONFIG_IDF_TARGET="esp32s3"
+
+# 主任务栈加大 (双 codec 初始化)
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+# S3 主频 240MHz
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# ===== USB 数据口 / 日志口 隔离 (关键) =====
+# 本工程把 ESP32-S3 原生 USB Serial/JTAG (GPIO19/20) 当作音频数据口,
+# 日志必须走 UART0, 否则日志文本会混进 PCM 流导致丢帧/花屏。
+# 因此主控制台用 UART0, 并且关闭 USB Serial/JTAG 二级控制台。
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y

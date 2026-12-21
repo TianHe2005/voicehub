@@ -1,0 +1,8 @@
+## ESP32-P4 无 WiFi, 通过 esp_wifi_remote + esp_hosted 使用板载 C61
+## 版本约束: 模块出厂 C61 从机固件为 esp_hosted 2.12.x, 主机必须同版本,
+##           因此锁定 esp_hosted 2.12.8 (3.x 与 2.x 协议不兼容, 且 3.1.0 未适配 C61)
+dependencies:
+  idf: ">=5.5.0"
+  espressif/esp_codec_dev: ">=1.4.0,<1.5.0"
+  espressif/esp_wifi_remote: "~1.6.1"
+  espressif/esp_hosted: ">=2.11.0,<3.0.0"

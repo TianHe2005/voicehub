@@ -1,0 +1,32 @@
+===============================================
+ ESP32-S3 7麦圆阵 UART版采集固件 烧录说明
+===============================================
+芯片: ESP32-S3
+Flash: 2MB
+编译日期: 2026-12-04
+项目: firmware-uart (i2s_es7210_uart)
+
+【方式 A】单文件烧录 (推荐, 用 Flash Download Tool)
+--------------------------------------------------
+  文件: s3_7mic_array_factory.bin
+  地址: 0x0
+  设置: SPI SPEED=80MHz, SPI MODE=DIO, FLASH SIZE=2MB, DoNotChgBin=ON
+
+【方式 B】分文件烧录
+--------------------------------------------------
+  0x0     bootloader.bin
+  0x8000  partition-table.bin
+  0x10000 s3_7mic_array.bin
+  设置: SPI SPEED=80MHz, SPI MODE=DIO, FLASH SIZE=2MB, DoNotChgBin=ON
+
+【串口日志】
+--------------------------------------------------
+  固件使用 USB Serial/JTAG (GPIO19/20) 输出日志
+  打开串口终端, 波特率 115200, 可看到固件运行状态
+
+【Python esptool 命令行烧录】
+--------------------------------------------------
+  python -m esptool --chip esp32s3 -p COMx -b 460800 --before default_reset --after hard_reset write_flash --flash_mode dio --flash_size 2MB --flash_freq 80m 0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 s3_7mic_array.bin
+
+或直接刷 factory 合并包:
+  python -m esptool --chip esp32s3 -p COMx -b 460800 write_flash 0x0 s3_7mic_array_factory.bin

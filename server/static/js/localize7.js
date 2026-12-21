@@ -20,6 +20,8 @@
   var isSpeech = false, connState = 'idle';
   var trail = [];
   var sweep = 0;
+  var currentTransport = 'tcp';
+  var pendingSerial = '';
 
   // ---- 雷达 Canvas ----
   var radar = $('radar7');
@@ -309,17 +311,80 @@
   }
 
   // ---- 连接控制 ----
+  var transportBtns = document.querySelectorAll('#connTransport button');
+
+  function setTransport(tr) {
+    currentTransport = (tr === 'usb') ? 'usb' : 'tcp';
+    var isTcp = (currentTransport === 'tcp');
+    transportBtns.forEach(function (b) {
+      var on = b.dataset.tr === currentTransport;
+      b.classList.toggle('primary', on);
+      b.classList.toggle('ghost', !on);
+    });
+    $('tcpFields').style.display = isTcp ? '' : 'none';
+    $('usbFields').style.display = isTcp ? 'none' : '';
+    $('btnScan').style.display = isTcp ? '' : 'none';
+    if (!isTcp) {
+      $('scanList').style.display = 'none';
+      refreshSerialPorts();
+    }
+  }
+
+  function refreshSerialPorts() {
+    var sel = $('serialPort');
+    if (!sel) return;
+    sel.innerHTML = '<option value="">加载中...</option>';
+    api('/api/serial/ports').then(function (d) {
+      var ports = (d && d.ports) ? d.ports : [];
+      sel.innerHTML = '';
+      if (!ports.length) {
+        sel.innerHTML = '<option value="">未发现串口</option>';
+        return;
+      }
+      var picked = '';
+      ports.forEach(function (p) {
+        var opt = document.createElement('option');
+        opt.value = p.device;
+        opt.textContent = p.likely_esp32
+          ? p.device + ' ★ ' + (p.description || '')
+          : p.device + ' ' + (p.description || '');
+        sel.appendChild(opt);
+        if (!picked && p.likely_esp32) picked = p.device;
+      });
+      if (!picked) picked = ports[0].device;
+      if (pendingSerial) {
+        sel.value = pendingSerial;
+        pendingSerial = '';
+      } else {
+        sel.value = (d && d.auto) || picked;
+      }
+    }).catch(function () {
+      sel.innerHTML = '<option value="">读取串口失败</option>';
+    });
+  }
+
   function onConnect() {
-    var host = $('host').value.trim();
-    var port = parseInt($('port').value, 10) || 8888;
     var win = parseInt($('win').value, 10) || 2;
-    if (!host) { toast('请输入 ESP32 IP 地址', 'err'); return; }
+    var params = {
+      win_frames: win,
+      vad_db: parseFloat($('vadSlider').value) || 4.0,
+      transport: currentTransport,
+    };
+    if (currentTransport === 'usb') {
+      var sp = $('serialPort') && $('serialPort').value ? $('serialPort').value.trim() : '';
+      if (!sp) { toast('请选择串口', 'err'); return; }
+      params.host = '';
+      params.serial_port = sp;
+      params.baudrate = parseInt($('baudrate').value, 10) || 115200;
+    } else {
+      var host = $('host').value.trim();
+      if (!host) { toast('请输入 ESP32 IP 地址', 'err'); return; }
+      params.host = host;
+      params.port = parseInt($('port').value, 10) || 8888;
+    }
     $('btnConnect').disabled = true;
     updateConnPill('connecting');
-    api('/api/localize7/connect', 'POST', {
-      host: host, port: port, win_frames: win,
-      vad_db: parseFloat($('vadSlider').value) || 4.0,
-    }).then(function (r) {
+    api('/api/localize7/connect', 'POST', params).then(function (r) {
       if (!r.ok) {
         toast(r.msg || '连接失败', 'err');
         updateConnPill('idle');
@@ -368,6 +433,11 @@
   $('btnDisconnect').addEventListener('click', onDisconnect);
   $('btnScan').addEventListener('click', onScan);
   $('host').addEventListener('keydown', function (e) { if (e.key === 'Enter') onConnect(); });
+  transportBtns.forEach(function (b) {
+    b.addEventListener('click', function () { setTransport(b.dataset.tr); });
+  });
+  $('serialRefresh').addEventListener('click', refreshSerialPorts);
+  setTransport('tcp');
 
   // VAD 阈值滑块 (防抖后实时下发)
   var vadTimer = null;
@@ -385,6 +455,10 @@
     api('/api/localize7/status').then(function (st) {
       updateConnPill(st.state);
       if (st.host) $('host').value = st.host;
+      if (st.transport === 'usb' || st.transport === 'serial') {
+        if (st.serial_port) pendingSerial = st.serial_port;
+        setTransport('usb');
+      }
       if (st.config && st.config.vad_db != null) {
         $('vadSlider').value = st.config.vad_db;
         $('vadVal').textContent = Number(st.config.vad_db).toFixed(1) + ' dB';

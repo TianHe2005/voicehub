@@ -11,11 +11,17 @@ async function post(path, body = null) {
   return r.json();
 }
 
-/** 连接 ESP32 */
-export function connect({ host, port = DEFAULT_PORT, winFrames = 4, vadDb = 4.0, invert = false }) {
-  return post('/api/connect', {
-    host, port, win_frames: winFrames, vad_db: vadDb, invert,
-  });
+/** 连接 ESP32 (transport: tcp / serial / usb) */
+export function connect({
+  host, port = DEFAULT_PORT, winFrames = 4, vadDb = 4.0, invert = false,
+  transport = 'tcp', serial_port = '', baudrate = 4000000,
+}) {
+  const body = { host, port, win_frames: winFrames, vad_db: vadDb, invert, transport };
+  if (transport === 'serial' || transport === 'usb') {
+    body.serial_port = serial_port;
+    body.baudrate = baudrate;
+  }
+  return post('/api/connect', body);
 }
 
 /** 断开连接 */
@@ -26,6 +32,12 @@ export function disconnect() {
 /** 扫描局域网设备 (port 默认 8888) */
 export function scan(port = DEFAULT_PORT) {
   return post('/api/scan', { port });
+}
+
+/** 列出本机串口 (串口模式下拉选择用) */
+export async function listSerialPorts() {
+  const r = await fetch('/api/serial/ports');
+  return r.json();
 }
 
 /** 实时调整 VAD 阈值 */
@@ -58,6 +70,23 @@ export function classifierConfig({ enabled, interval, labels } = {}) {
   if (interval !== undefined) body.interval = Number(interval);
   if (labels !== undefined) body.labels = labels;
   return post('/api/classifier/config', Object.keys(body).length ? body : null);
+}
+
+// ===================== 鸟叫定位门控 (BirdNET) =====================
+/** 查询鸟叫门控配置 + 最近一次检测结果 */
+export async function birdStatus() {
+  const r = await fetch('/api/bird/config');
+  return r.json();
+}
+
+/** 修改鸟叫门控配置 (enabled / threshold / interval / hangover) */
+export function birdConfig({ enabled, threshold, interval, hangover } = {}) {
+  const body = {};
+  if (enabled !== undefined) body.enabled = !!enabled;
+  if (threshold !== undefined) body.threshold = Number(threshold);
+  if (interval !== undefined) body.interval = Number(interval);
+  if (hangover !== undefined) body.hangover = Number(hangover);
+  return post('/api/bird/config', Object.keys(body).length ? body : null);
 }
 
 // ===================== 说话人识别 =====================

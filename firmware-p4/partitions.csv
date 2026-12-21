@@ -1,0 +1,6 @@
+# Name,   Type, SubType, Offset,   Size, Flags
+# 16MB Flash 布局: esp_wifi_remote + esp_hosted + esp_codec_dev 体积较大,
+# 默认 1MB app 分区不够, 这里给 4MB。
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  4M,

@@ -39,11 +39,15 @@ _A7 = np.array([[math.cos(math.radians(a)), math.sin(math.radians(a))]
                 for a in AXIS_ANGLES7], dtype=np.float64)
 
 # ===================== VAD / 置信度 =====================
-VAD_THRESHOLD_DB7 = 4.0   # 帧能量比噪底高 4dB 视为有声源
+VAD_THRESHOLD_DB7 = 2.0   # 帧能量比噪底高 2dB 视为有声源 (远距离鸟叫 SNR 低, 门限放宽)
 VAD_HANGOVER7 = 15        # 静音 hangover 帧 (21ms*15≈320ms)
 CALIB_FRAMES7 = 20        # 开机前 N 帧估噪底
-MIN_PROMINENCE7 = 1.15    # 主峰/次峰 < 此值视为不清晰, 降置信度
-                          # (42mm 小阵列 PHAT 峰天然偏钝, 门限不宜苛刻)
+MIN_PROMINENCE7 = 1.05    # 主峰/次峰 < 此值视为不清晰, 降置信度
+                          # (远距离鸟叫 GCC 峰值天然偏钝, 门限从 1.15 降到 1.05)
+
+# ===================== 频带掩码 (鸟叫 2-8kHz) =====================
+BANDPASS_LOW_HZ = 2000
+BANDPASS_HIGH_HZ = 8000
 
 
 @dataclass
@@ -107,6 +111,46 @@ def gcc_phat(x1: np.ndarray, x2: np.ndarray, max_lag: int,
     return lag, float(prominence)
 
 
+def gcc_phat_int(x1: np.ndarray, x2: np.ndarray, max_lag: int,
+                 window: np.ndarray, bandpass_mask: np.ndarray | None = None
+                 ) -> tuple[int, float]:
+    """GCC-PHAT 互相关, 返回 (lag_int, prominence) —— 整样本版本
+
+    lag>0 = x1 比 x2 晚到 lag 个样本。
+    prominence = 主峰幅度 / 次峰幅度 (越大峰值越尖锐)。
+
+    bandpass_mask: (nfft//2+1,) bool 数组, True = 保留该频率 bin。
+      传 None = 全频段 (默认); 传掩码 = 抑制低频风噪/高频混叠,
+      远距离鸟叫场景只保留 2-8kHz 可显著提升 prominence。
+    """
+    x1w = x1 * window
+    x2w = x2 * window
+    nfft = 1
+    while nfft < 2 * len(x1w):
+        nfft *= 2
+    X1 = np.fft.rfft(x1w, n=nfft)
+    X2 = np.fft.rfft(x2w, n=nfft)
+    G = X1 * np.conj(X2)
+    if bandpass_mask is not None:
+        G = G * bandpass_mask
+    G_phat = G / (np.abs(G) + 1e-12)
+    cc = np.fft.irfft(G_phat, n=nfft)
+    half = max_lag + 1
+    mags = np.abs(np.concatenate((cc[:half],
+                                  cc[-max_lag:] if max_lag > 0 else [])))
+    lags = np.concatenate((np.arange(half),
+                           np.arange(-max_lag, 0) if max_lag > 0 else []))
+    p = int(np.argmax(mags))
+    lag = int(lags[p])
+    peak = mags[p]
+    mask = np.ones_like(mags, dtype=bool)
+    lo, hi = max(0, p - 1), min(len(mags), p + 2)
+    mask[lo:hi] = False
+    second = float(mags[mask].max()) if mask.any() else 0.0
+    prominence = peak / (second + 1e-12)
+    return lag, float(prominence)
+
+
 def compute_doa7(lags: list[float], invert: bool = False
                  ) -> tuple[float, float, float, float]:
     """由三对对置麦 TDOA 最小二乘估计方位角 (度, 0~360)
@@ -131,6 +175,29 @@ def compute_doa7(lags: list[float], invert: bool = False
     sin_est = float(np.clip(u[1], -1.0, 1.0))
     az = float(math.degrees(math.atan2(sin_est, cos_est)) % 360.0)
     return az, cos_est, sin_est, residual
+
+
+def compute_doa7_plain(lags: list[float], invert: bool = False
+                       ) -> tuple[float, float, float]:
+    """三对对置麦 TDOA → 方位角, 不返回残差 (对齐 4麦 compute_doa 风格)
+
+    轴对称 A^T A = (3/2)·I → 逆 = (2/3)·I, 不用 lstsq 直接:
+      u_x = (2/3) * Σ(cosθ_i * v_i)
+      u_y = (2/3) * Σ(sinθ_i * v_i)
+    其中 v_i = sign * K7 * lag_i
+    """
+    sign = 1.0 if invert else -1.0
+    sx = 0.0
+    sy = 0.0
+    for i, (a, b) in enumerate(PAIRS7):
+        ang_rad = math.radians(AXIS_ANGLES7[i])
+        v_i = sign * K7 * lags[i]
+        sx += math.cos(ang_rad) * v_i
+        sy += math.sin(ang_rad) * v_i
+    sx *= 2.0 / 3.0
+    sy *= 2.0 / 3.0
+    az = float(math.degrees(math.atan2(sy, sx)) % 360.0)
+    return az, sx, sy
 
 
 def _estimate_b_offset(a_sig: np.ndarray, b_sig: np.ndarray,
@@ -164,12 +231,15 @@ class SoundLocalizer7:
         result = loc.ingest_frame(pcm_8ch_1024)  # shape (8, 1024) float32
     """
 
-    def __init__(self, win_frames: int = 2, vad_db: float = VAD_THRESHOLD_DB7,
+    def __init__(self, win_frames: int = 6, vad_db: float = VAD_THRESHOLD_DB7,
                  invert: bool = False):
-        self.win_n = max(2, win_frames)
+        self.win_n = max(4, win_frames)   # 至少 4 帧 (85ms), 默认 6 帧 (128ms)
         self.win_samples = self.win_n * 1024
         self.vad_db = vad_db
         self.invert = invert
+        # 鸟叫频带掩码: 在 GCC-PHAT 中只保留 2-8kHz, 抑制低频风噪/HVAC
+        # nfft 后续在 ingest_frame 里根据实际 window 长度重建
+        self._bp_mask: np.ndarray | None = None
 
         # 圆周 6 麦滑动窗口 (ch7 恒 0 不入窗)
         self.ring = np.zeros((NUM_RING, self.win_samples), dtype=np.float32)
@@ -196,9 +266,17 @@ class SoundLocalizer7:
         # ---- 跨片 DMA 对齐 (B 片 ch4/5/6 比 A 片晚 ~170 样本, 慢漂) ----
         self.b_offset = 0             # 测得的 B 片落后样本数
         self.aligned = False          # 是否已完成初始对齐
-        self._align_buf = []          # 校准期攒 (ch2, ch5) 数据
+        self._align_buf = []          # 校准期攒 (ch0, ch6) 数据
         self._b_prev = None           # 上一帧 B 片原始 (3,1024), 用于移位拼接
         self._retrack = 0             # 距下次漂移重测的帧数
+        self._offset_logged = False   # 只在首次校准时打印一次 b_offset
+
+        # ---- cos/sin EMA 角度平滑 (解决抖动) ----
+        # 直接 EMA 角度会在 0°/360° 处绕回断裂, 故平滑 cos/sin 分量
+        self._cos_smooth = 0.0
+        self._sin_smooth = 0.0
+        self._ema_alpha = 0.35        # 新值权重: 0.35→响应快, 0.65→更稳
+        self._ema_init = False        # 首帧定位时初始化
 
         self.frames = 0
 
@@ -225,6 +303,10 @@ class SoundLocalizer7:
         self._align_buf = []
         self._b_prev = None
         self._retrack = 0
+        self._offset_logged = False
+        self._cos_smooth = 0.0
+        self._sin_smooth = 0.0
+        self._ema_init = False
         self.frames = 0
         self.hann_ok = False
 
@@ -234,10 +316,13 @@ class SoundLocalizer7:
 
     # B 片有效通道 (ch4=240°, ch5=300°, ch6=圆心), 参考对 ch2(A,120°)/ch5(B,300°)
     _B_CHS = (4, 5, 6)
-    _ALIGN_REF_A = 2
-    _ALIGN_REF_B = 5
+    # DMA 对齐参考对: A 片边缘麦 (0°) + B 片圆心麦 (ch6)
+    # 圆心到任何边缘麦距离恒为 R=42mm, 声学延迟仅 ±6 样本,
+    # 远小于 DMA 启动时差 ~170 样本 → 互相关主峰清晰无歧义
+    _ALIGN_REF_A = 0   # A 片 0° 麦
+    _ALIGN_REF_B = 6   # B 片圆心麦
     _ALIGN_CAL_FRAMES = 64       # 初始校准攒帧数 (~1.4s)
-    _ALIGN_RETRACK_FRAMES = 512  # 每 ~11s 重测一次漂移
+    _ALIGN_RETRACK_FRAMES = 1024  # 每 ~22s 重测一次漂移 (降低到 22s, 更稳)
 
     def _align_ab(self, per_channel: np.ndarray) -> np.ndarray | None:
         """把 B 片通道前移 b_offset 样本与 A 片做样本级对齐
@@ -259,6 +344,10 @@ class SoundLocalizer7:
             b = np.concatenate([f[self._ALIGN_REF_B] for f in self._align_buf])
             self.b_offset = max(0, -_estimate_b_offset(a, b))
             self.aligned = True
+            if not self._offset_logged:
+                print(f"[SoundLocalizer7] DMA 对齐完成: b_offset={self.b_offset} 样本 "
+                      f"(参考对 A=ch0(0°), B=ch6(圆心))", flush=True)
+                self._offset_logged = True
             # 校准期最后一帧作为"上一帧"历史, 本帧才开始输出
             self._b_prev = self._align_buf[-1][list(self._B_CHS)].copy()
             self._align_buf = []
@@ -296,10 +385,18 @@ class SoundLocalizer7:
         """处理一帧 PCM (8, 1024) float32, 返回定位结果
 
         per_channel: 已解交错的 float32; ch0~5 圆周麦, ch6 圆心参考, ch7 忽略
+
+        算法骨架完全对齐 localizer.py (4麦, 工作正确),
+        只改了阵列几何 (R, PAIRS, K) 和通道数 (6环麦 vs 4环麦)。
+
+        保留 DMA 对齐 (B 片相对 A 片固定偏移 ~170 样本):
+          对置对 (0,3) 全在 A 片, 没 DMA 延迟 → 天然准
+          对置对 (1,4)(2,5) 跨 A/B 片, 必须对齐 → 否则 DOA 指向对面 180°
         """
         per_channel = self._align_ab(per_channel)
         if per_channel is None:
-            # 校准期: 攒数据中, 暂不输出定位
+            # 校准期: 攒 64 帧测 B 片偏移, 暂不输出定位
+            self.frames += 1
             return DoaResult7(frames=self.frames, window_ready=False)
 
         ring_in = per_channel[:NUM_RING]
@@ -321,10 +418,9 @@ class SoundLocalizer7:
         self._ring_filled = min(self._ring_filled + n, w)
         self.frames += 1
 
-        # 7 路电平 dBFS (ch0~ch6, ch7 恒 0 不显示)
+        # 电平 dBFS
         levels_db = [float(10 * np.log10(np.mean(per_channel[c] ** 2) + 1e-12))
                      for c in range(min(7, per_channel.shape[0]))]
-        # 圆心参考麦电平 (VAD / 能量参考)
         center_db = float(10 * np.log10(np.mean(center ** 2) + 1e-12))
 
         window_ready = self._ring_filled >= w
@@ -338,6 +434,15 @@ class SoundLocalizer7:
         if not self.hann_ok:
             self.window = np.hanning(w)
             self.hann_ok = True
+            # 构建 2-8kHz bandpass mask (和 gcc_phat_int 的 nfft 对齐)
+            nfft = 1
+            while nfft < 2 * w:
+                nfft *= 2
+            freqs = np.fft.rfftfreq(nfft, d=1.0 / FS7)
+            self._bp_mask = ((freqs >= BANDPASS_LOW_HZ) & (freqs <= BANDPASS_HIGH_HZ)
+                             ).astype(np.float32)
+            print(f"[SoundLocalizer7] 频带掩码: {BANDPASS_LOW_HZ}-{BANDPASS_HIGH_HZ}Hz, "
+                  f"win_samples={w}, nfft={nfft}", flush=True)
 
         # 从环形缓冲解绕出按时间顺序排列的 (6, win_samples)
         idx = self._write_idx
@@ -346,69 +451,66 @@ class SoundLocalizer7:
         else:
             x = np.concatenate([self.ring[:, idx:], self.ring[:, :idx]], axis=1)
 
-        # ---- 能量 VAD: 圆心麦能量 vs 自适应噪底 ----
+        # ---- 能量 VAD (完全对齐 localizer.py) ----
+        # 用所有环麦的平均能量, 不用 center 麦
+        e = float(np.mean(x * x))
+        frame_db = 10 * np.log10(e + 1e-12)
         if self.calib > 0:
             self.calib -= 1
-            # 首帧直接初始化, 之后指数平滑 (原条件写反导致噪底永远停在 -90)
-            self.noise_db = (center_db if self.noise_db <= -89.9
-                             else 0.9 * self.noise_db + 0.1 * center_db)
+            self.noise_db = (self.noise_db if self.noise_db < -50
+                             else 0.9 * self.noise_db + 0.1 * frame_db)
             snr = 0.0
-            vad = False
+            vad_flag = False
         else:
-            snr = center_db - self.noise_db
-            vad = (snr > self.vad_db)
-            # 噪底慢速向上追踪 (0.005): 防止把连续声源当噪声吃掉导致永久静音
-            # 0.1 系数会在 ~0.4s 内追到信号电平 -> SNR 塌陷 -> 再也不触发
-            if not vad and self.noise_db < center_db:
-                self.noise_db = 0.995 * self.noise_db + 0.005 * center_db
+            snr = frame_db - self.noise_db
+            vad_flag = (snr > self.vad_db)
+            if not vad_flag and self.noise_db < frame_db:
+                self.noise_db = 0.9 * self.noise_db + 0.1 * frame_db
 
-        if vad:
+        # ---- hangover ----
+        if vad_flag:
             self.hangover = VAD_HANGOVER7
         elif self.hangover > 0:
             self.hangover -= 1
         vad_active = (self.hangover > 0)
 
-        # ---- GCC-PHAT (三对对置轴) + 最小二乘 DOA ----
-        # 每 doa_every 帧算一次, 中间帧复用上次结果 (降 CPU, 收流线程不堆积)
+        # ---- GCC-PHAT (3 对对置环麦, 完全对齐 localizer.py) ----
         if vad_active:
-            self._doa_phase += 1
-            if self._doa_phase >= self.doa_every or self.last_conf <= 0.0:
-                self._doa_phase = 0
-                lags = []
-                proms = []
-                for a, b in PAIRS7:
-                    lag, prom = gcc_phat(x[a], x[b], MAX_LAG7, self.window)
-                    lags.append(lag)
-                    proms.append(prom)
-                az, cos_est, sin_est, residual = compute_doa7(lags, self.invert)
-                self.last_az = az
-                prom = min(proms)
-                conf = (min(1.0, (prom - 1.0) / 2.0)
-                        if prom > MIN_PROMINENCE7 else 0.0)
-                # 残差按投影幅度归一后再判定 (小阵列近场残差天然偏大, 放宽到 0.8)
-                vnorm = K7 * math.sqrt(sum(float(l) * l for l in lags)) + 1e-6
-                rel = residual / vnorm
-                conf *= max(0.0, 1.0 - rel / 0.8)
-                self.last_lags = lags
-                self.last_conf = conf
-                self.last_cos = cos_est
-                self.last_sin = sin_est
-                self.last_residual = residual
-            az = self.last_az
-            conf = self.last_conf
-            lags = self.last_lags
-            cos_est = self.last_cos
-            sin_est = self.last_sin
-            residual = self.last_residual
+            lags = []
+            proms = []
+            for a, b in PAIRS7:
+                lag, prom = gcc_phat_int(x[a], x[b], MAX_LAG7, self.window,
+                                         bandpass_mask=self._bp_mask)
+                lags.append(float(lag))
+                proms.append(float(prom))
+            az_raw, cos_raw, sin_raw = compute_doa7_plain(lags, self.invert)
+            prom = min(proms)
+            conf = min(1.0, (prom - 1.0) / 2.0) if prom > MIN_PROMINENCE7 else 0.0
+
+            # ---- cos/sin EMA 平滑 (解决三轴矛盾导致的角度抖动) ----
+            # 只有置信度够才更新, 低置信度时保持上次平滑值 (稳)
+            if conf > 0.08:
+                if not self._ema_init:
+                    self._cos_smooth = cos_raw
+                    self._sin_smooth = sin_raw
+                    self._ema_init = True
+                else:
+                    a = self._ema_alpha
+                    self._cos_smooth = a * cos_raw + (1 - a) * self._cos_smooth
+                    self._sin_smooth = a * sin_raw + (1 - a) * self._sin_smooth
+            cos_est = self._cos_smooth
+            sin_est = self._sin_smooth
+            az = float(math.degrees(math.atan2(sin_est, cos_est)) % 360.0)
+            self.last_az = az
         else:
-            lags = [0, 0, 0]
+            lags = [0.0, 0.0, 0.0]
             az, conf = self.last_az, 0.0
-            cos_est = sin_est = residual = 0.0
+            cos_est = sin_est = 0.0
 
         return DoaResult7(
             az_deg=az, confidence=conf, snr_db=snr,
             vad_active=vad_active, is_speech=vad_active,
             tdoas=lags, cos_est=cos_est, sin_est=sin_est,
-            residual=residual, center_db=center_db,
+            residual=0.0, center_db=center_db,
             levels_db=levels_db, frames=self.frames, window_ready=True,
         )

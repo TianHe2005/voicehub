@@ -44,7 +44,6 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_event.h"
-#include "esp_wifi.h"
 #include "esp_netif.h"
 #include "nvs_flash.h"
 #include "lwip/sockets.h"
@@ -52,16 +51,49 @@
 #include "driver/i2s_std.h"
 #include "driver/i2c_master.h"
 #include "driver/gpio.h"
+#include "esp_heap_caps.h"
 #include "esp_codec_dev_defaults.h"
 #include "esp_codec_dev.h"
 #include "stepper_28byj48.h"
 
+/* ---- 条件编译: WiFi vs W5500 Ethernet ---- */
+#if defined(CONFIG_USE_W5500_ETH)
+#include "esp_eth.h"
+#include "driver/spi_master.h"
+#else
+#include "esp_wifi.h"
+#endif
+
 static const char *TAG = "mic_stream";
 
-/* ===================== WiFi / TCP 配置(按需修改) ===================== */
-#define WIFI_SSID     "vivo X500 Pro Max"      /* TODO: 改成你的 WiFi 名称 */
-#define WIFI_PASS     "ghz200501"  /* TODO: 改成你的 WiFi 密码 */
-#define TCP_PORT      (8888)           /* 固件为 TCP 服务器, 上位机连此端口 */
+/* ===================== 网络配置 (WiFi / W5500 二选一) ===================== */
+#if defined(CONFIG_USE_W5500_ETH)
+/* ---- W5500 SPI-Ethernet 引脚 ----
+ *   SCLK     -> GPIO18
+ *   MISO     -> GPIO17
+ *   MOSI     -> GPIO16
+ *   SCS      -> GPIO21
+ *   RST_L    -> GPIO38
+ *   INT_L    -> GPIO37
+ *   GND      -> GND
+ *   VCC_MCU  -> 3.3V
+ * GPIO16 原本就是空的 (PCM5102 XSMT 用的是 GPIO3 FMT 脚), 不冲突。
+ */
+#define ETH_SCLK_IO     (18)
+#define ETH_MISO_IO     (17)
+#define ETH_MOSI_IO     (16)
+#define ETH_CS_IO       (21)
+#define ETH_RST_IO      (38)
+#define ETH_INT_IO      (37)
+#define ETH_SPI_HOST    SPI2_HOST
+#define ETH_SPI_FREQ_HZ (40 * 1000 * 1000)   /* 40MHz SPI, 承载 3.1Mbps 音频绰绰有余 */
+#else
+/* ---- WiFi STA ---- */
+#define WIFI_SSID     "vivo X500 Pro Max"
+#define WIFI_PASS     "ghz200501"
+#endif
+
+#define TCP_PORT      (8888)           /* TCP 服务器端口, 上位机连此端口 */
 #define SND_TIMEOUT_S (10)             /* TCP 发送超时(秒), 超时视为上位机断开 */
 
 /* ===================== 板级引脚(ESP32-S3, 与旧版一致) ===================== */
@@ -147,6 +179,7 @@ static volatile float s_target_angle = 0.0f;   /* 目标绝对角度 (度, 0~360
 static volatile bool  s_target_updated = false;  /* 新指令到达标志 */
 static volatile float s_cur_angle = 0.0f;      /* 电机当前绝对角度 (度, 累积) */
 static volatile bool  s_force_stop = false;    /* 立即停止标志 */
+static TaskHandle_t   s_servo_task_h = NULL;   /* 用于新指令到达时立刻唤醒 servo_task */
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -186,30 +219,153 @@ static QueueHandle_t s_play_q;                            /* 采集任务 -> 播
 static QueueHandle_t s_play_free_q;                       /* 播放任务 -> 采集任务 的空缓冲队列 */
 static int16_t s_play_buf[PLAY_BUF_FRAMES][FRAME_SAMPLES * PLAY_CHANS];
 
-/* ===================== WiFi ===================== */
-#define WIFI_CONNECTED_BIT BIT0
+/* ===================== 网络事件标志 (WiFi / W5500 共用) ===================== */
+#define WIFI_CONNECTED_BIT BIT0   /* 复用位名, 两边 set 的语义都是 "TCP 栈 ready" */
 static EventGroupHandle_t s_wifi_ev;
+
+#if defined(CONFIG_USE_W5500_ETH)
+
+/* ===================== W5500 SPI-Ethernet ===================== */
+static esp_eth_handle_t s_eth_handle = NULL;
+static esp_netif_t *s_eth_netif = NULL;
+
+static void eth_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    if (base == ETH_EVENT) {
+        switch (id) {
+        case ETH_EVENT_START:
+            ESP_LOGI(TAG, "W5500 ETH started");
+            break;
+        case ETH_EVENT_STOP:
+            xEventGroupClearBits(s_wifi_ev, WIFI_CONNECTED_BIT);
+            ESP_LOGW(TAG, "W5500 ETH stopped");
+            break;
+        default:
+            break;
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_ETH_GOT_IP) {
+        ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
+        ESP_LOGI(TAG, "W5500 Got IP: " IPSTR "  <- 上位机连 :%d",
+                 IP2STR(&ev->ip_info.ip), TCP_PORT);
+        xEventGroupSetBits(s_wifi_ev, WIFI_CONNECTED_BIT);
+    }
+}
+
+static void eth_w5500_init(void)
+{
+    /* SPI 主机总线 */
+    const spi_bus_config_t buscfg = {
+        .mosi_io_num   = ETH_MOSI_IO,
+        .miso_io_num   = ETH_MISO_IO,
+        .sclk_io_num   = ETH_SCLK_IO,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = 1600,   /* MTU 1500 + 余量 */
+    };
+    ESP_ERROR_CHECK(spi_bus_initialize(ETH_SPI_HOST, &buscfg, SPI_DMA_CH_AUTO));
+
+    /* MAC / PHY 配置 (W5500 phy_addr 固定 1) */
+    eth_mac_config_t mac_cfg = ETH_MAC_DEFAULT_CONFIG();
+    mac_cfg.rx_task_stack_size = 2048;
+    eth_phy_config_t phy_cfg = ETH_PHY_DEFAULT_CONFIG();
+    phy_cfg.spi_cs_io_addr = ETH_CS_IO;
+    phy_cfg.int_gpio_num   = ETH_INT_IO;
+    phy_cfg.reset_gpio_num = ETH_RST_IO;
+    phy_cfg.phy_addr       = 1;
+    /* SPI 时钟默认 10MHz, W5500 上限 80MHz, 40MHz 可在 SPI host 层调 */
+
+    ESP_ERROR_CHECK(esp_eth_driver_install(&mac_cfg, &phy_cfg, &s_eth_handle));
+
+    /* esp_netif + 胶水 + DHCP client */
+    esp_netif_config_t netif_cfg = ESP_NETIF_DEFAULT_ETH();
+    s_eth_netif = esp_netif_new(&netif_cfg);
+    assert(s_eth_netif);
+    esp_eth_netif_glue_handle_t glue = esp_eth_new_netif_glue(s_eth_handle);
+    assert(glue);
+    ESP_ERROR_CHECK(esp_netif_attach(s_eth_netif, glue));
+    esp_netif_set_hostname(s_eth_netif, "voice-s3");
+
+    /* 事件 */
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        ETH_EVENT, ESP_EVENT_ANY_ID, &eth_event_handler, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        IP_EVENT, IP_EVENT_ETH_GOT_IP, &eth_event_handler, NULL, NULL));
+
+    ESP_ERROR_CHECK(esp_eth_start(s_eth_handle));
+    ESP_LOGI(TAG, "W5500 启动中, 等待 DHCP (最多 15s)...");
+    if (!(xEventGroupWaitBits(s_wifi_ev, WIFI_CONNECTED_BIT,
+                              pdFALSE, pdTRUE, pdMS_TO_TICKS(15000)) & WIFI_CONNECTED_BIT)) {
+        ESP_LOGW(TAG, "W5500 15s 没拿到 IP: 检查网线/路由器 DHCP/板载 LINKLED");
+    }
+}
+
+#else  /* !CONFIG_USE_W5500_ETH: WiFi STA */
+
+/* ===================== WiFi STA ===================== */
+
+/* 断连原因 -> 可读说明 */
+static const char *wifi_reason_str(uint8_t reason)
+{
+    switch (reason) {
+    case WIFI_REASON_AUTH_EXPIRE:              return "认证过期";
+    case WIFI_REASON_ASSOC_EXPIRE:             return "关联过期";
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:   return "4次握手超时(密码或加密方式不匹配)";
+    case WIFI_REASON_GROUP_KEY_UPDATE_TIMEOUT: return "组密钥更新超时";
+    case WIFI_REASON_BEACON_TIMEOUT:           return "信标丢失(信号弱/干扰/AP省电)";
+    case WIFI_REASON_NO_AP_FOUND:              return "找不到AP(热点关闭/非2.4G/信号太弱)";
+    case WIFI_REASON_AUTH_FAIL:                return "认证失败(密码错误)";
+    case WIFI_REASON_ASSOC_FAIL:               return "关联失败(AP拒绝/连接数已满)";
+    case WIFI_REASON_HANDSHAKE_TIMEOUT:        return "握手超时";
+    case WIFI_REASON_CONNECTION_FAIL:          return "连接失败";
+    case WIFI_REASON_ROAMING:                  return "漫游切换";
+    default:                                   return "其它";
+    }
+}
+
+static esp_timer_handle_t s_wifi_reconn_timer;
+static int s_wifi_retry = 0;
+
+static void wifi_reconn_timer_cb(void *arg)
+{
+    (void)arg;
+    esp_wifi_connect();
+}
 
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        ESP_LOGW(TAG, "WiFi 断开, 重连中...");
-        esp_wifi_connect();
+        wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
+        uint8_t reason = d ? d->reason : 0;
+        xEventGroupClearBits(s_wifi_ev, WIFI_CONNECTED_BIT);
+        s_wifi_retry++;
+        uint32_t backoff_ms = 500;
+        for (int i = 1; i < s_wifi_retry && backoff_ms < 5000; i++) backoff_ms *= 2;
+        if (backoff_ms > 5000) backoff_ms = 5000;
+        ESP_LOGW(TAG, "WiFi 断开: reason=%d (%s), 第 %d 次重连, %u ms 后重试",
+                 reason, wifi_reason_str(reason), s_wifi_retry, (unsigned)backoff_ms);
+        esp_timer_stop(s_wifi_reconn_timer);
+        esp_timer_start_once(s_wifi_reconn_timer, (uint64_t)backoff_ms * 1000);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
         ESP_LOGI(TAG, "Got IP: " IPSTR "  <- 上位机请连接此地址, 端口 %d",
                  IP2STR(&ev->ip_info.ip), TCP_PORT);
+        s_wifi_retry = 0;
+        esp_timer_stop(s_wifi_reconn_timer);
         xEventGroupSetBits(s_wifi_ev, WIFI_CONNECTED_BIT);
     }
 }
 
 static void wifi_sta_init(void)
 {
-    s_wifi_ev = xEventGroupCreate();
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    const esp_timer_create_args_t targs = {
+        .callback = wifi_reconn_timer_cb,
+        .name = "wifi_reconn",
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&targs, &s_wifi_reconn_timer));
+
     esp_netif_create_default_wifi_sta();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -223,12 +379,13 @@ static void wifi_sta_init(void)
         .sta = {
             .ssid = WIFI_SSID,
             .password = WIFI_PASS,
+            .threshold.authmode = WIFI_AUTH_WPA2_PSK,
+            .pmf_cfg = { .capable = true, .required = false },
         },
     };
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
-    /* 关闭省电模式: 保证持续推流吞吐与低抖动 */
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 
     ESP_LOGI(TAG, "Connecting to WiFi SSID:%s ...", WIFI_SSID);
@@ -237,6 +394,8 @@ static void wifi_sta_init(void)
         ESP_LOGW(TAG, "WiFi 未连上, 继续等待... (请检查 SSID/密码/信号)");
     }
 }
+
+#endif  /* CONFIG_USE_W5500_ETH */
 
 /* ===================== I2S / ES7210 初始化(沿用旧版已调通配置) ===================== */
 static i2s_chan_handle_t es7210_i2s_init(void)
@@ -451,7 +610,50 @@ static void pcm5102_xsmt_set(bool enable)
 #endif
 }
 
-/* 播放任务: 从 s_play_q 取 stereo PCM 块写入 I2S2 TX, 播完归还到 s_play_free_q
+/* ===================== I2S2 正弦波自检 ===================== */
+/* 生成 1kHz 立体声正弦波直接写到 I2S2 TX, 验证 PCM5102A + 功放通路
+ * 烧录后如果能听到正弦音, 说明 I2S2 输出通路正常;
+ * 如果听不到, 优先检查:
+ *   1) PCM5102A SCK_SEL 是否接 GND (3线模式, mclk=-1)
+ *   2) GPIO5=BCK GPIO6=LRCK GPIO7=DIN 接线是否正确
+ *   3) PCM5102A VIN 是否 3.3V 供电
+ *   4) 功放信号输入是否接对 (PCM5102A LOUT/ROUT -> OPA1637 -> 功放)
+ */
+static void play_sine_test(void)
+{
+    ESP_LOGI(TAG, "====== I2S2 正弦波自检: 1kHz, 持续 3 秒 ======");
+    const float freq = 1000.0f;
+    const float amp  = 0.6f;
+    const int   test_ms    = 3000;
+    const int   block_ms   = 100;
+    const int   block_samples = SAMPLE_RATE * block_ms / 1000;   /* 4800 */
+    const int   block_bytes   = block_samples * PLAY_CHANS * sizeof(int16_t);
+
+    int16_t *sine_buf = heap_caps_malloc(block_bytes, MALLOC_CAP_DMA);
+    if (!sine_buf) {
+        ESP_LOGE(TAG, "sine test: malloc failed");
+        return;
+    }
+
+    for (int i = 0; i < block_samples; i++) {
+        float t = (float)i / (float)SAMPLE_RATE;
+        float s = sinf(2.0f * 3.14159265f * freq * t);
+        int16_t v = (int16_t)(s * amp * 32767.0f);
+        sine_buf[i * PLAY_CHANS + 0] = v;   /* L */
+        sine_buf[i * PLAY_CHANS + 1] = v;   /* R */
+    }
+
+    size_t written = 0;
+    for (int i = 0; i < test_ms / block_ms; i++) {
+        ESP_ERROR_CHECK(i2s_channel_write(s_tx_chan, sine_buf,
+                                          block_bytes, &written,
+                                          pdMS_TO_TICKS(500)));
+    }
+    free(sine_buf);
+    ESP_LOGI(TAG, "====== 正弦波自检结束, 进入 MIC 回环模式 ======");
+}
+
+/* 播放任务: 先播 3 秒正弦波自检, 再切回采集回环 (MIC1->L, MIC2->R)
  * 队列空时写静音 (0), 保证 I2S 时钟持续输出, PCM5102A 不丢锁。
  */
 static void playback_task(void *arg)
@@ -461,8 +663,13 @@ static void playback_task(void *arg)
     const int block_samples = FRAME_SAMPLES * PLAY_CHANS;
     const int block_bytes = block_samples * sizeof(int16_t);
 
+    /* 先解除 PCM5102A 静音, 再 enable I2S */
+    pcm5102_xsmt_set(true);
     ESP_ERROR_CHECK(i2s_channel_enable(s_tx_chan));
-    pcm5102_xsmt_set(true);   /* 解除软静音 */
+
+    /* 开机先播放 1kHz 正弦波, 验证 I2S2->PCM5102A->功放 通路 */
+    play_sine_test();
+
     ESP_LOGI(TAG, "I2S2 playback task started (loopback MIC1->L, MIC2->R)");
 
     for (;;) {
@@ -503,6 +710,7 @@ static void handle_ctrl_frame(const ctrl_frame_t *f)
 
     if (xSemaphoreTake(s_angle_mutex, pdMS_TO_TICKS(10)) != pdTRUE) return;
 
+    bool wake = true;
     switch (f->cmd) {
     case CTRL_CMD_SET_ANGLE: {
         float a = f->angle_deg;
@@ -525,11 +733,17 @@ static void handle_ctrl_frame(const ctrl_frame_t *f)
         ESP_LOGI(TAG, "CTRL HOME -> 0 deg");
         break;
     default:
+        wake = false;
         ESP_LOGW(TAG, "CTRL unknown cmd=0x%02X", f->cmd);
         break;
     }
 
     xSemaphoreGive(s_angle_mutex);
+
+    /* 立刻唤醒 servo_task, 不用等它的 1 秒兜底超时 */
+    if (wake && s_servo_task_h) {
+        xTaskNotifyGive(s_servo_task_h);
+    }
 }
 
 /* 尝试从 socket 读若干下行控制帧 (非阻塞或短超时) */
@@ -770,8 +984,43 @@ static float angle_diff(float from, float to)
 }
 
 #define STEPPER_DEG_PER_STEP   (360.0f / STEPPER_STEPS_PER_REV)  /* ≈ 0.0879° */
-#define STEPPER_MS_PER_STEP    (3)   /* 每步延时 ms, 3ms ≈ 1.36s/圈 */
-#define SERVO_TOLERANCE_DEG    (0.5f) /* 到达目标的容差 */
+/* 速度参数: 28BYJ-48 不能一步到位全速, 必须加减速, 否则直接丢步(原地抖)。
+ * 巡航 1000us/步 = 4096 步/圈 ≈ 4.1 秒/圈 (原来 3ms/步要 12.3 秒)。
+ * 若带负载出现丢步/异响/嗡嗡不转, 把 STEP_US_CRUISE 调到 1500~2000。
+ */
+#define STEP_US_CRUISE         (1000)   /* 巡航每步延时 us */
+#define STEP_US_START          (3000)   /* 起步/收尾每步延时 us */
+#define STEP_ACCEL_STEPS       (250)    /* 加/减速区步数, 越大越平顺 */
+#define STEP_SLEW_US           (50)     /* 每步允许的速度变化量, 防重定向时突变丢步 */
+#define SERVO_TOLERANCE_DEG    (0.5f)   /* 到达目标的容差 */
+
+static uint32_t s_step_us = STEP_US_START;   /* 当前步进延时, 跨指令保持以便连续跟踪 */
+
+/* 计算下一步的延时 (us): 前/后 STEP_ACCEL_STEPS 步线性加减速, 中段全速。
+ * 用全局 s_step_us 做斜率限制, 连续重定向时可以接着当前速度继续加速, 不会每次从 3ms 重来。
+ */
+static uint32_t servo_step_delay_us(int32_t step, int32_t total)
+{
+    int32_t accel = STEP_ACCEL_STEPS;
+    if (accel * 2 > total) accel = total / 2;   /* 短距离全程斜坡 */
+    if (accel < 1) accel = 1;
+
+    int32_t remain = total - step;                    /* 剩余步数 */
+    int32_t ramp = (step < remain) ? step : remain;   /* 离起点/终点较近的一侧 */
+
+    uint32_t target = STEP_US_CRUISE;
+    if (ramp < accel) {
+        target = STEP_US_CRUISE +
+                 (uint32_t)((STEP_US_START - STEP_US_CRUISE) *
+                            (uint32_t)(accel - ramp) / (uint32_t)accel);
+    }
+
+    if (s_step_us + STEP_SLEW_US < target)      s_step_us += STEP_SLEW_US;
+    else if (s_step_us > target + STEP_SLEW_US) s_step_us -= STEP_SLEW_US;
+    else                                        s_step_us = target;
+
+    return s_step_us;
+}
 
 static void servo_task(void *arg)
 {
@@ -781,14 +1030,22 @@ static void servo_task(void *arg)
      * 服务器没启动/没连接时用户也能立刻验证硬件通路 (GPIO+ULN2003+28BYJ-48+5V供电)。
      * 如果电机转了, 说明硬件 OK, 问题在下行控制链路;
      * 如果电机不转, 优先检查 5V 供电 / ULN2003 IN1~IN4 接线 / 共地 / 相序。
+     *
+     * 先等 WiFi 关联完成再动电机 (最多等 10 秒):
+     * 电机启动瞬间电流约 240mA, 和 WiFi 关联同时抢 5V 电源与 CPU0,
+     * 容易把刚连上的 WiFi 拽掉, 表现为"一上电就反复断连"。
+     * 若 WiFi 一直连不上, 10 秒超时后也照常自检, 保证硬件可验证。
      */
-    vTaskDelay(pdMS_TO_TICKS(2000));   /* 等 WiFi+其他任务起来再动 */
+    xEventGroupWaitBits(s_wifi_ev, WIFI_CONNECTED_BIT, pdFALSE, pdTRUE,
+                        pdMS_TO_TICKS(10000));
+    vTaskDelay(pdMS_TO_TICKS(1000));
     ESP_LOGI(TAG, "====== 28BYJ-48 开机自检: 正转 1 圈 =====");
-    stepper_rotate(360.0f, 3);   /* 3ms/步, 约 1.36 秒 */
+    stepper_rotate(360.0f, 3);   /* 4096 步 x 3ms ≈ 12.3 秒转一圈 (慢速, 便于肉眼确认) */
     stepper_stop();
     ESP_LOGI(TAG, "====== 自检完成, 进入伺服等待模式 (等服务器下发角度) =====");
 
-    /* 伺服循环: 轮询 + vTaskDelay, 确保 idle 期间 IDLE0 有机会运行 */
+    /* 伺服循环: 无指令时阻塞等通知, CPU 全让给 WiFi/音频任务 */
+    bool stop_logged = false;
     for (;;) {
         bool do_move = false;
         float target = 0.0f;
@@ -807,16 +1064,25 @@ static void servo_task(void *arg)
 
         if (force_stop) {
             stepper_stop();
-            ESP_LOGI(TAG, "SERVO: force stop @ %.1f deg", s_cur_angle);
-            vTaskDelay(pdMS_TO_TICKS(20));   /* 立刻再检查是否有新指令 */
+            s_step_us = STEP_US_START;
+            if (!stop_logged) {
+                ESP_LOGI(TAG, "SERVO: force stop @ %.1f deg", s_cur_angle);
+                stop_logged = true;
+            }
+            /* 等新指令通知唤醒, 避免每 20ms 刷一次日志 */
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
             continue;
         }
 
         if (!do_move) {
-            /* idle: 阻塞 1 秒, 让 CPU 给 IDLE0, 不触发 watchdog */
-            vTaskDelay(pdMS_TO_TICKS(1000));
+            /* idle: 阻塞等新指令通知 (最长 1 秒兜底)。
+             * 用通知而不是固定 vTaskDelay(1000): 新角度到达时立刻唤醒,
+             * 反应延迟从"最多 1 秒"降到"毫秒级"。
+             */
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
             continue;
         }
+        stop_logged = false;
 
         /* 计算当前角度 -> 目标角度 的最短带符号差 */
         float cur = s_cur_angle;
@@ -835,36 +1101,43 @@ static void servo_task(void *arg)
                  cur, target, delta, (long)abs_steps,
                  dir == STEPPER_DIR_CW ? "CW" : "CCW");
 
-        /* 逐步执行, 每步后检查是否被中断 (force_stop / 新目标) */
+        /* 逐步执行: 按加/减速曲线给延时, 每 10 步检查一次新指令/STOP */
         int32_t step = 0;
         while (step < abs_steps) {
             stepper_dir_t step_dir = (delta > 0) ? STEPPER_DIR_CW : STEPPER_DIR_CCW;
-            stepper_step(1, step_dir, STEPPER_MS_PER_STEP);
+            stepper_step_us(1, step_dir, servo_step_delay_us(step, abs_steps));
             step++;
 
             /* 更新当前累计角度 (以 360 为模循环) */
             float inc = (delta > 0) ? STEPPER_DEG_PER_STEP : -STEPPER_DEG_PER_STEP;
             s_cur_angle = fmodf(s_cur_angle + inc + 360.0f, 360.0f);
 
-            /* 检查是否被中断, 每 50 步检查一次 + 让出一次 CPU
-             * 让出 CPU 避免饿死 IDLE0 触发 watchdog。
+            /* 检查是否被中断: 每 10 步一次 (跟踪新角度更跟手),
+             * 每 200 步让出一次 CPU, 避免饿死 IDLE0 触发 watchdog。
              */
-            bool check_now = (step >= abs_steps) || (step % 50 == 0);
+            bool check_now = (step >= abs_steps) || (step % 10 == 0);
             if (check_now && xSemaphoreTake(s_angle_mutex, 0) == pdTRUE) {
                 if (s_force_stop) {
                     xSemaphoreGive(s_angle_mutex);
                     stepper_stop();
+                    s_step_us = STEP_US_START;   /* 停转后下次重新加速 */
                     ESP_LOGI(TAG, "SERVO: interrupted by STOP @ %.1f deg", s_cur_angle);
                     break;
                 }
                 if (s_target_updated) {
                     xSemaphoreGive(s_angle_mutex);
                     ESP_LOGI(TAG, "SERVO: new target queued @ %.1f deg", s_cur_angle);
-                    break;
+                    break;   /* 保留当前速度, 接着加速, 连续跟踪不卡顿 */
                 }
                 xSemaphoreGive(s_angle_mutex);
-                vTaskDelay(1);   /* 让出 1 tick 给 IDLE0 */
+                if (step % 200 == 0) {
+                    vTaskDelay(1);   /* 每 200 步让出 1 tick 给 IDLE0, 不拖慢巡航 */
+                }
             }
+        }
+
+        if (step >= abs_steps) {
+            s_step_us = STEP_US_START;   /* 到位停转, 下次从头加速 */
         }
     }
 }
@@ -873,18 +1146,43 @@ static void servo_task(void *arg)
 static void app_task(void *arg)
 {
     (void)arg;
-    ESP_LOGI(TAG, "ES7210 4MIC -> WiFi TCP 实时推流 (%dch x %dHz x 16bit, 不降采样)",
+#if defined(CONFIG_USE_W5500_ETH)
+    ESP_LOGI(TAG, "ES7210 4MIC -> W5500 ETH TCP 推流 (%dch x %dHz x 16bit, 不降采样)",
              CHANNELS, SAMPLE_RATE);
+#else
+    ESP_LOGI(TAG, "ES7210 4MIC -> WiFi TCP 推流 (%dch x %dHz x 16bit, 不降采样)",
+             CHANNELS, SAMPLE_RATE);
+#endif
 
-    /* NVS (WiFi 需要) */
+    /* ---- 公共系统初始化 (WiFi / W5500 共用) ----
+     * 这些必须在网络 init 之前, 顺序不能乱 (esp_netif_init -> event_loop_create_default)。
+     */
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
 
+    /* ---- 步进电机 28BYJ-48 + ULN2003 (伺服定位) ----
+     * 必须先起伺服任务: 后面的网络 init 是阻塞等待联网的无限循环,
+     * 电机自检就永远跑不到。
+     * 伺服任务里会先等网络连上 (最多 10 秒) 再自检, 避免电机电流与联网互相干扰。
+     */
+    stepper_init();
+    s_wifi_ev = xEventGroupCreate();
+    s_angle_mutex = xSemaphoreCreateMutex();
+    assert(s_wifi_ev && s_angle_mutex);
+    xTaskCreatePinnedToCore(servo_task, "servo", 3072, NULL, 5, &s_servo_task_h, 0);
+
+    /* ---- 网络 init (二选一) ---- */
+#if defined(CONFIG_USE_W5500_ETH)
+    eth_w5500_init();
+#else
     wifi_sta_init();
+#endif
 
     s_cap.i2s = es7210_i2s_init();
     s_cap.codec = es7210_codec_init(s_cap.i2s);
@@ -911,13 +1209,7 @@ static void app_task(void *arg)
     xTaskCreatePinnedToCore(playback_task, "i2s2_play", 4096, NULL, 9, NULL, 1);
     xTaskCreatePinnedToCore(tcp_server_task, "tcp_send", 6144, NULL, 8, NULL, 1);
 
-    /* ---- 步进电机 28BYJ-48 + ULN2003 (伺服定位) ----
-     * servo 放在 CPU0, playback 放在 CPU1, 避免 IDLE0 被饿死触发 watchdog
-     */
-    stepper_init();
-    s_angle_mutex = xSemaphoreCreateMutex();
-    assert(s_angle_mutex);
-    xTaskCreatePinnedToCore(servo_task, "servo", 3072, NULL, 5, NULL, 0);
+    /* ---- 步进电机已在 app_task 开头启动 (不依赖 WiFi), 此处仅记录 ---- */
     ESP_LOGI(TAG, "采集 / I2S2播放 / TCP / 伺服定位 任务已启动");
 
     vTaskDelete(NULL);

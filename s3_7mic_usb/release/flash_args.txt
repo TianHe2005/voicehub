@@ -1,0 +1,42 @@
+s3_7mic_usb (ESP32-S3 双 ES7210 7麦 -> USB) 烧录说明
+=====================================================
+
+芯片: ESP32-S3
+
+【方式一: 只烧一个合并镜像 (推荐, 最简单)】
+  文件: s3_7mic_usb_factory.bin
+  地址: 0x0
+
+【方式二: 分文件烧录】
+  0x0      bootloader.bin
+  0x8000   partition-table.bin
+  0x10000  s3_7mic_usb.bin
+
+【Flash Download Tool 3.9.7 设置】
+  SPI SPEED : 80MHz
+  SPI MODE  : DIO
+  FLASH SIZE: 2MB (与固件 sdkconfig 一致; 实际 Flash 更大时也可选实际容量)
+  建议勾选 DoNotChgBin, 保持镜像不被工具改写
+  只保留实际要烧的那一行, 其它文件槽留空
+
+【下载口】
+  优先使用板载 UART/下载口 (CH343 等)。若板上只有原生 USB 口,
+  按住 BOOT 再上电/复位进入下载模式, 用该口烧录, 烧完重新插拔。
+
+【烧录后使用】
+  插 ESP32-S3 原生 USB 口 (GPIO19/20) 到电脑
+  -> Windows 10/11 免驱出现 "USB 串行设备(COMx)"
+  -> 上位机打开该 COM 口 (CDC 忽略波特率), 按以下参数解析:
+       channels     = 8
+       frame_samples= 1024
+       bits         = 16
+       帧头 22 字节, magic = 0x31445541 ("AUD1"), 小端
+       每帧 = 22 + 16384 = 16406 字节
+
+【日志】
+  日志走 UART0 (GPIO43/44, 115200), 不走 USB 数据口;
+  串口日志口只用于查看启动/统计信息, 不要与音频数据混用。
+
+【注意】
+  1. 音频数据 USB 口与烧录口可能是同一个物理口, 烧录时先断开上位机串口占用。
+  2. 本固件固定 16bit: 8ch x 48kHz x 16bit = 768KB/s, 不要改成 24bit。

@@ -1,0 +1,28 @@
+# 兼容占位 (不要修改)
+#
+# esp_hosted 3.x 的组件元数据中，可选的 USB 传输依赖用下面三个 Kconfig 符号
+# 作为 if 条件 (形如 `$CONFIG{...} == 1`):
+#     espressif/usb_host_cdc_acm     -> ESP_HOSTED_HOST_USB_CDC_ACM_MANIFEST
+#     cherry-embedded/cherryusb      -> ESP_HOSTED_HOST_USB_CHERRYUSB_MANIFEST
+#     espressif/iot_usbh_rndis       -> ESP_HOSTED_HOST_USB_RNDIS_MANIFEST
+# 本工程锁定 esp_hosted 2.x (与模块出厂 C61 从机固件匹配)，2.x 的 Kconfig 里
+# 没有这些符号, 组件管理器会不断报 "Missing required kconfig option after retry"。
+#
+# 这里以 string 占位并固定为 "0.0.0": 与 `1` 比较恒为 false (会按版本号比较),
+# 既不引入额外依赖, 也不会触发 bool 与 `1` 比较的非法求值。
+
+menu "P4 兼容占位 (保持 0.0.0, 不要修改)"
+
+    config ESP_HOSTED_HOST_USB_CDC_ACM_MANIFEST
+        string "esp_hosted 3.x USB CDC ACM 依赖开关"
+        default "0.0.0"
+
+    config ESP_HOSTED_HOST_USB_CHERRYUSB_MANIFEST
+        string "esp_hosted 3.x CherryUSB 依赖开关"
+        default "0.0.0"
+
+    config ESP_HOSTED_HOST_USB_RNDIS_MANIFEST
+        string "esp_hosted 3.x USB RNDIS 依赖开关"
+        default "0.0.0"
+
+endmenu

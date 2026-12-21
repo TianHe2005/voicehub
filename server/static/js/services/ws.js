@@ -37,6 +37,9 @@ function handle(msg) {
   } else if (msg.type === 'audio_classification') {
     // 音频分类实时结果
     store.applyAudioClassification(msg);
+  } else if (msg.type === 'bird_detection') {
+    // 鸟叫定位门控实时结果
+    store.applyBirdDetection(msg);
   } else if (msg.type === 'speaker_recognition') {
     // 说话人识别实时结果
     store.applySpeakerRecognition(msg);

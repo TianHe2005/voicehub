@@ -29,6 +29,44 @@ firmware/dependencies.lock
 firmware/managed_components/
 firmware/boot_*.txt
 firmware/log.md
+firmware/build_log.txt
+
+# 新固件工程 build 输出
+s3_7mic_array/build/
+s3_7mic_array/sdkconfig
+s3_7mic_array/sdkconfig.old
+s3_7mic_array/dependencies.lock
+s3_7mic_array/managed_components/
+
+s3_7mic_usb/build/
+s3_7mic_usb/sdkconfig
+s3_7mic_usb/sdkconfig.old
+s3_7mic_usb/dependencies.lock
+s3_7mic_usb/managed_components/
+
+s3_7mic_wifi/build/
+s3_7mic_wifi/sdkconfig
+s3_7mic_wifi/sdkconfig.old
+s3_7mic_wifi/dependencies.lock
+s3_7mic_wifi/managed_components/
+
+firmware-p4/build/
+firmware-p4/sdkconfig
+firmware-p4/sdkconfig.old
+firmware-p4/dependencies.lock
+firmware-p4/managed_components/
+
+firmware-uart/build/
+firmware-uart/sdkconfig
+firmware-uart/sdkconfig.old
+firmware-uart/dependencies.lock
+firmware-uart/managed_components/
+
+p4_7mic_array/build/
+p4_7mic_array/sdkconfig
+p4_7mic_array/sdkconfig.old
+p4_7mic_array/dependencies.lock
+p4_7mic_array/managed_components/
 
 # CMake generated
 CMakeCache.txt
@@ -46,6 +84,8 @@ install_manifest.txt
 
 # ===== Server: large binaries & runtime data =====
 server/llama/bin/
+server/llama/src.tar.gz
+server/llama/server_start.log
 server/recordings/
 server/model/
 server/data/*.db
@@ -59,6 +99,17 @@ server/static/uploads/
 # ===== Logs =====
 *.log
 server/server.log
+
+# ===== Flash package zips =====
+*_flash_package.zip
+
+# ===== Video production artifacts (root-level) =====
+视频/
+/*.mp4
+/*.avi
+
+# ===== Node.js =====
+node_modules/
 
 # ===== OS =====
 .DS_Store

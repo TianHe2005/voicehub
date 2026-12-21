@@ -98,8 +98,8 @@ def gcc_phat(x1: np.ndarray, x2: np.ndarray, max_lag: int,
     return lag, float(prominence)
 
 
-def compute_doa(tdoa_x: int, tdoa_y: int, invert: bool = False
-                ) -> tuple[float, float, float]:
+def compute_doa(tdoa_x: int, tdoa_y: int, invert: bool = False,
+                k: float = K) -> tuple[float, float, float]:
     """由两对对置麦 TDOA 估计方位角 (度, 0~360)
 
     物理推导 (声源方位角 φ, lag>0 = c1 比 c2 晚到):
@@ -108,8 +108,8 @@ def compute_doa(tdoa_x: int, tdoa_y: int, invert: bool = False
     默认 sign=-1 (物理正确); invert=True 翻为 +1 用于现场校准 (整体偏 180°)
     """
     sign = 1.0 if invert else -1.0
-    cos_est = float(np.clip(sign * K * tdoa_x, -1.0, 1.0))
-    sin_est = float(np.clip(sign * K * tdoa_y, -1.0, 1.0))
+    cos_est = float(np.clip(sign * k * tdoa_x, -1.0, 1.0))
+    sin_est = float(np.clip(sign * k * tdoa_y, -1.0, 1.0))
     az = float(np.degrees(np.arctan2(sin_est, cos_est)) % 360.0)
     return az, cos_est, sin_est
 
@@ -124,9 +124,14 @@ class SoundLocalizer:
 
     def __init__(self, win_frames: int = 4, vad_db: float = VAD_THRESHOLD_DB,
                  invert: bool = False, use_voice_vad: bool = True,
-                 voice_threshold: float = 0.5, voice_device: str = "auto"):
+                 voice_threshold: float = 0.5, voice_device: str = "auto",
+                 fs: int = FS):
         self.win_n = max(2, win_frames)
         self.win_samples = self.win_n * 1024
+        # 采样率相关: 首帧帧头带来实际采样率时会调用 set_fs() 重算
+        self.fs = int(fs) if fs and fs > 0 else FS
+        self.max_lag = int(2 * R / C * self.fs) + 4
+        self.k = C / (self.fs * 2 * R)
         self.vad_db = vad_db
         self.invert = invert
         self.use_voice_vad = use_voice_vad
@@ -153,7 +158,8 @@ class SoundLocalizer:
             try:
                 from voice_vad import VoiceVAD
                 self.voice_vad = VoiceVAD(
-                    threshold=voice_threshold, device=voice_device)
+                    threshold=voice_threshold, device=voice_device,
+                    mic_sr=self.fs)
                 self.voice_vad.start()
             except Exception as e:
                 print(f"[SoundLocalizer] 人声 VAD 初始化失败, "
@@ -183,6 +189,24 @@ class SoundLocalizer:
         self.hann_ok = False
         if self.voice_vad is not None:
             self.voice_vad.reset_states()
+
+    def set_fs(self, fs: int) -> None:
+        """更新采样率 (首帧帧头带来实际采样率时调用), 重算时延换算系数
+
+        固件可能按桥接芯片带宽配置不同采样率 (CH340 用 16kHz, CH343 用 48kHz),
+        若不跟随, GCC-PHAT 的 lag->cos/sin 系数会按错误采样率换算, 角度偏差约 3 倍。
+        """
+        fs = int(fs)
+        if fs <= 0 or fs == self.fs:
+            return
+        self.fs = fs
+        self.max_lag = int(2 * R / C * fs) + 4
+        self.k = C / (fs * 2 * R)
+        if self.voice_vad is not None:
+            try:
+                self.voice_vad.set_input_sr(fs)
+            except Exception:
+                pass
 
     def set_vad_db(self, db: float) -> None:
         """实时调整 VAD 阈值 (前端滑块调用)"""
@@ -298,9 +322,9 @@ class SoundLocalizer:
 
         # ---- GCC-PHAT + DOA ----
         if vad_active:
-            lag_x, prom_x = gcc_phat(x[PAIR_X[0]], x[PAIR_X[1]], MAX_LAG, self.window)
-            lag_y, prom_y = gcc_phat(x[PAIR_Y[0]], x[PAIR_Y[1]], MAX_LAG, self.window)
-            az, cos_est, sin_est = compute_doa(lag_x, lag_y, self.invert)
+            lag_x, prom_x = gcc_phat(x[PAIR_X[0]], x[PAIR_X[1]], self.max_lag, self.window)
+            lag_y, prom_y = gcc_phat(x[PAIR_Y[0]], x[PAIR_Y[1]], self.max_lag, self.window)
+            az, cos_est, sin_est = compute_doa(lag_x, lag_y, self.invert, self.k)
             self.last_az = az
             prom = min(prom_x, prom_y)
             conf = min(1.0, (prom - 1.0) / 2.0) if prom > MIN_PROMINENCE else 0.0

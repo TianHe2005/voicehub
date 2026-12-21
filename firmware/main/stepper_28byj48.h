@@ -62,6 +62,16 @@ void stepper_init(void);
 void stepper_step(int32_t steps, stepper_dir_t dir, uint32_t delay_ms);
 
 /**
+ * @brief 走指定步数 (阻塞, 微秒级延时)
+ *
+ * 加减速需要比 1ms 更细的粒度 (例如 3ms -> 1ms 平滑过渡), 用本接口。
+ * @param steps    步数 (>0)
+ * @param dir      方向
+ * @param delay_us 每步之间的延时 us, 建议 >= 800 (再快 28BYJ-48 跟不上会丢步)
+ */
+void stepper_step_us(int32_t steps, stepper_dir_t dir, uint32_t delay_us);
+
+/**
  * @brief 转指定角度 (阻塞)
  * @param angle_deg  角度 (度), 正数顺时针, 负数逆时针
  * @param delay_ms   每步延时 ms

@@ -85,18 +85,41 @@
         </div>
         <div style="padding:12px;">
           <div class="l7-field">
-            <label>ESP32-S3 IP 地址</label>
-            <input class="l7-input" id="host" placeholder="192.168.1.100">
+            <label>传输方式</label>
+            <div class="l7-row" id="connTransport">
+              <button class="lc-btn primary" data-tr="tcp" style="flex:1">WiFi / TCP</button>
+              <button class="lc-btn ghost" data-tr="usb" style="flex:1">USB 串口</button>
+            </div>
           </div>
-          <div class="l7-row">
-            <div class="l7-field" style="flex:0 0 90px">
+          <div id="tcpFields">
+            <div class="l7-field">
+              <label>ESP32-S3 IP 地址</label>
+              <input class="l7-input" id="host" placeholder="192.168.1.100">
+            </div>
+            <div class="l7-field" style="max-width:120px">
               <label>端口</label>
               <input class="l7-input" id="port" type="number" value="8888">
             </div>
-            <div class="l7-field" style="flex:1">
-              <label>窗口帧数</label>
-              <input class="l7-input" id="win" type="number" value="2" min="2" max="16">
+          </div>
+          <div id="usbFields" style="display:none">
+            <div class="l7-field">
+              <label>串口 (ESP32-S3 原生 USB)</label>
+              <div class="l7-row">
+                <select class="l7-input" id="serialPort" style="flex:1"></select>
+                <button class="lc-btn ghost" id="serialRefresh" type="button" style="flex:0 0 auto" title="刷新串口列表">刷新</button>
+              </div>
             </div>
+            <div class="l7-field" style="max-width:140px">
+              <label>波特率 (原生 USB 忽略)</label>
+              <input class="l7-input" id="baudrate" type="number" value="115200" min="1200" step="1">
+            </div>
+            <div style="font-size:11px;color:var(--text-dim,#8a99ab);margin:2px 0 8px;line-height:1.4">
+              对应固件 s3_7mic_usb：8ch / 48kHz / 16bit，插原生 USB 口即可。
+            </div>
+          </div>
+          <div class="l7-field">
+            <label>窗口帧数</label>
+            <input class="l7-input" id="win" type="number" value="2" min="2" max="16" style="max-width:120px">
           </div>
           <div class="l7-row">
             <button class="lc-btn primary" id="btnConnect" style="flex:1">连接</button>

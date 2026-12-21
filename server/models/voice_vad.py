@@ -35,7 +35,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 MIC_SR = 48000          # 麦克风阵列采样率
 TARGET_SR = 16000       # Silero VAD 要求 16kHz
 SILERO_CHUNK = 512      # Silero 最小推理块 (16kHz, 32ms), 需为 512/1024/1536
-RESAMPLE_RATIO = MIC_SR // TARGET_SR   # 3 (严格整数比)
 
 DEFAULT_THRESHOLD = 0.5     # 人声判定阈值 (Silero v5 推荐 0.5)
 
@@ -56,10 +55,14 @@ class VoiceVAD:
     def __init__(self,
                  model_dir: Path = MODEL_DIR,
                  threshold: float = DEFAULT_THRESHOLD,
-                 device: str = "auto"):
+                 device: str = "auto",
+                 mic_sr: int = MIC_SR):
         self.model_dir = Path(model_dir)
         self.threshold = float(threshold)
         self.device_pref = str(device).lower()   # 'auto'/'cpu'/'cuda'
+        # 输入采样率 (随固件/桥接芯片配置变化, 如 CH340 16kHz / CH343 48kHz)
+        self.mic_sr = int(mic_sr) if mic_sr and mic_sr > 0 else MIC_SR
+        self.ratio = max(1, int(round(self.mic_sr / TARGET_SR)))
 
         # 48k 单声道帧队列 (TCP 线程 append, worker drain)
         self._q: deque = deque(maxlen=QUEUE_MAX_FRAMES)
@@ -79,6 +82,8 @@ class VoiceVAD:
         # 流式重采样状态
         self._fir = None          # FIR 系数 (worker 内初始化)
         self._zi = None           # lfilter 状态
+        self._lfilter = None
+        self._resampler_ready = False  # 重采样器是否已按当前 mic_sr 初始化
         self._p16: list = []      # 16k 样本缓冲 (list, 用切片删除比 popleft 循环快)
 
         # 最新结果 (worker 写 / localizer 读; GIL 下 float/bool 赋值原子)
@@ -114,6 +119,21 @@ class VoiceVAD:
     # ==================== 配置 ====================
     def set_threshold(self, threshold: float) -> None:
         self.threshold = max(0.0, min(1.0, float(threshold)))
+
+    def set_input_sr(self, sr: int) -> None:
+        """更新输入采样率 (首帧帧头带来实际采样率时调用)
+
+        mic_sr=16000 时无需重采样, 直接送 Silero; 48k/32k 时按整数比抽取到 16k。
+        不更新会导致按错误倍数抽取, Silero 判不出人声, 定位门控失效。
+        """
+        sr = int(sr)
+        if sr <= 0 or sr == self.mic_sr:
+            return
+        self.mic_sr = sr
+        self.ratio = max(1, int(round(sr / TARGET_SR)))
+        self._resampler_ready = False   # 下次处理时按新比率重建
+        self._zi = None
+        self._p16.clear()
 
     def reset_states(self) -> None:
         """重置 Silero LSTM 状态与缓冲 (断线重连调用)"""
@@ -165,7 +185,7 @@ class VoiceVAD:
             blocks = self._drain_queue()
             if blocks:
                 for blk in blocks:
-                    self._process_48k(blk)
+                    self._process_frame(blk)
             else:
                 # 无数据: 等待唤醒, 最多 20ms 自检一次退出标志
                 self._wake.wait(0.02)
@@ -273,24 +293,33 @@ class VoiceVAD:
                 torch.cuda.synchronize()
         return (time.perf_counter() - t0) / runs * 1000.0
 
-    # -------------------- 轻量 3:1 重采样 --------------------
+    # -------------------- 轻量整数比重采样 --------------------
     def _init_resampler(self) -> None:
-        from scipy.signal import firwin, lfilter
-        self._lfilter = lfilter
-        self._fir = firwin(_FIR_TAPS, _FIR_CUTOFF, fs=MIC_SR).astype(np.float32)
-        self._zi = np.zeros(_FIR_TAPS - 1, dtype=np.float32)
+        """按当前 mic_sr 初始化抗混叠 FIR; ratio==1 (输入已是 16k) 不需滤波"""
+        if self.ratio <= 1:
+            self._fir = None
+            self._zi = None
+        else:
+            from scipy.signal import firwin, lfilter
+            self._lfilter = lfilter
+            self._fir = firwin(_FIR_TAPS, _FIR_CUTOFF, fs=self.mic_sr).astype(np.float32)
+            self._zi = np.zeros(_FIR_TAPS - 1, dtype=np.float32)
+        self._resampler_ready = True
 
-    def _process_48k(self, mono48: np.ndarray) -> None:
-        """一段连续 48k 单声道: FIR 抗混叠 -> 3:1 抽取 -> 凑块推理"""
-        if self._fir is None:
+    def _process_frame(self, mono: np.ndarray) -> None:
+        """一段连续单声道: 若 mic_sr!=16k 则 FIR 抗混叠 -> 整数比抽取 -> 凑块推理"""
+        if not self._resampler_ready:
             self._init_resampler()
-        x = np.asarray(mono48, dtype=np.float32)
+        x = np.asarray(mono, dtype=np.float32)
         if x.size == 0:
             return
-        # 流式低通 (维持 zi 保证跨帧连续)
-        yf, self._zi = self._lfilter(self._fir, 1.0, x, zi=self._zi)
-        # 3:1 抽取 -> 16k
-        x16 = yf[::RESAMPLE_RATIO].astype(np.float32)
+        if self.ratio <= 1:
+            x16 = x
+        else:
+            # 流式低通 (维持 zi 保证跨帧连续)
+            yf, self._zi = self._lfilter(self._fir, 1.0, x, zi=self._zi)
+            # 整数比抽取 -> 16k
+            x16 = yf[::self.ratio].astype(np.float32)
         self._p16.extend(x16.tolist())
         # 凑够 512 就推理; 一次性切片+del (C 层实现), 比 512 次 popleft 快
         while len(self._p16) >= SILERO_CHUNK:

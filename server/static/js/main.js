@@ -12,6 +12,7 @@ import {
   startMultiRecording, stopMultiRecording,
   setVadThreshold, setVoiceVadEnabled, classifierStatus as apiClassifierStatus,
   classifierConfig as apiClassifierConfig,
+  birdStatus as apiBirdStatus, birdConfig as apiBirdConfig,
   speakerStatus as apiSpeakerStatus,
   speakerConfig as apiSpeakerConfig,
   speakerList as apiSpeakerList,
@@ -549,6 +550,187 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[c]);
+}
+
+// ===================== 鸟叫定位面板 (BirdNET) =====================
+let bdEnabledEl, bdThresholdEl, bdThresholdValEl, bdIntervalEl, bdIntervalValEl;
+let bdStatusEl, bdStatusTextEl, bdIntervalTextEl, bdResultsEl, bdMsgEl;
+
+function initBird() {
+  bdEnabledEl = $('birdEnabled');
+  bdThresholdEl = $('birdThreshold');
+  bdThresholdValEl = $('birdThresholdVal');
+  bdIntervalEl = $('birdInterval');
+  bdIntervalValEl = $('birdIntervalVal');
+  bdStatusEl = $('birdStatus');
+  bdStatusTextEl = $('birdStatusText');
+  bdIntervalTextEl = $('birdIntervalText');
+  bdResultsEl = $('birdResults');
+  bdMsgEl = $('birdMsg');
+  if (!bdEnabledEl) return;
+  window.__BIRD_UI_READY__ = true;
+
+  // 开关: 开启后服务器仅对检测到的鸟叫输出方位
+  bdEnabledEl.addEventListener('change', async () => {
+    const enabled = bdEnabledEl.checked;
+    bdEnabledEl.disabled = true;
+    try {
+      const r = await apiBirdConfig({ enabled });
+      if (r.ok) {
+        toast(enabled ? '已开启: 只定位鸟叫声' : '已恢复: 定位所有声音',
+          enabled ? 'ok' : '');
+        store.setBirdConfig(r);
+      } else {
+        toast(r.msg || '操作失败', 'err');
+        bdEnabledEl.checked = store.getState().birdEnabled;
+      }
+    } catch (e) {
+      toast('请求失败: ' + e, 'err');
+      bdEnabledEl.checked = store.getState().birdEnabled;
+    } finally {
+      bdEnabledEl.disabled = false;
+    }
+  });
+
+  const sendThreshold = debounce(async () => {
+    try {
+      const r = await apiBirdConfig({ threshold: parseFloat(bdThresholdEl.value) });
+      if (r.ok) store.setBirdConfig(r);
+    } catch (_) {}
+  }, 300);
+  bdThresholdEl.addEventListener('input', () => {
+    const v = parseFloat(bdThresholdEl.value);
+    if (bdThresholdValEl) bdThresholdValEl.textContent = v.toFixed(2);
+    store.setState({ birdThreshold: v });
+    sendThreshold();
+  });
+
+  const sendInterval = debounce(async () => {
+    try {
+      const r = await apiBirdConfig({ interval: parseFloat(bdIntervalEl.value) });
+      if (r.ok) store.setBirdConfig(r);
+    } catch (_) {}
+  }, 300);
+  bdIntervalEl.addEventListener('input', () => {
+    const v = parseFloat(bdIntervalEl.value);
+    if (bdIntervalValEl) bdIntervalValEl.textContent = v.toFixed(1) + ' s';
+    store.setState({ birdInterval: v });
+    sendInterval();
+  });
+
+  // 启动时拉一次配置, 同步开关/模型状态
+  apiBirdStatus().then((r) => {
+    if (r && r.ok !== false) store.setBirdConfig(r);
+  }).catch(() => {});
+}
+
+/** 渲染鸟叫定位面板 */
+function renderBird(s) {
+  if (!bdEnabledEl) return;
+
+  if (bdEnabledEl.checked !== s.birdEnabled) {
+    bdEnabledEl.checked = !!s.birdEnabled;
+  }
+  if (document.activeElement !== bdThresholdEl) {
+    const cur = parseFloat(bdThresholdEl.value);
+    if (Math.abs(cur - s.birdThreshold) > 0.001) {
+      bdThresholdEl.value = String(s.birdThreshold);
+    }
+  }
+  if (bdThresholdValEl) {
+    bdThresholdValEl.textContent = Number(s.birdThreshold || 0.25).toFixed(2);
+  }
+  if (document.activeElement !== bdIntervalEl) {
+    const cur = parseFloat(bdIntervalEl.value);
+    if (Math.abs(cur - s.birdInterval) > 0.01) {
+      bdIntervalEl.value = String(s.birdInterval);
+    }
+  }
+  if (bdIntervalValEl) {
+    bdIntervalValEl.textContent = Number(s.birdInterval || 1).toFixed(1) + ' s';
+  }
+
+  // ---- 状态行 ----
+  let cls = '';
+  let text = '已关闭';
+  if (s.birdLoadError) {
+    cls = 'error';
+    text = s.birdLoadError.length > 28
+      ? s.birdLoadError.slice(0, 28) + '…'
+      : s.birdLoadError;
+  } else if (s.birdEnabled) {
+    if (s.birdActive) {
+      cls = 'running';
+      text = '鸟叫定位中 · ' + Number(s.birdScore || 0).toFixed(2);
+    } else if (s.birdTs > 0) {
+      cls = 'running';
+      text = '未检测到鸟叫 · 最高 ' + Number(s.birdScore || 0).toFixed(2);
+    } else if (s.birdModelReady) {
+      cls = 'ready';
+      text = '已启用 · 累积音频中…';
+    } else {
+      cls = 'ready';
+      text = '模型加载中…';
+    }
+  } else if (s.birdModelReady) {
+    cls = 'ready';
+    text = '模型就绪, 开启后只定位鸟叫';
+  } else {
+    text = '模型未加载 (开启后加载)';
+  }
+  bdStatusEl.className = 'classifier-status ' + cls;
+  bdStatusTextEl.textContent = text;
+  bdIntervalTextEl.textContent = '每 ' + Number(s.birdInterval || 1).toFixed(1)
+    + 's' + (s.birdInferMs > 0 ? ' · ' + Math.round(s.birdInferMs) + 'ms' : '');
+
+  // ---- Top 物种 ----
+  const top = s.birdTop || [];
+  if (!s.birdEnabled) {
+    bdResultsEl.innerHTML =
+      '<div class="cl-empty">开启后仅在检测到鸟叫时输出方位</div>';
+  } else if (!top.length) {
+    bdResultsEl.innerHTML = '<div class="cl-empty">累积 3 秒音频后开始检测…</div>';
+  } else {
+    const needRebuild = (bdResultsEl.children.length !== top.length)
+      || !bdResultsEl.querySelector('.cl-row');
+    if (needRebuild) {
+      const frag = document.createDocumentFragment();
+      top.forEach((r, i) => {
+        const row = document.createElement('div');
+        row.className = 'cl-row' + (i === 0 ? ' top' : '');
+        row.innerHTML =
+          '<div class="cl-label">' +
+            '<span class="cl-rank">' + (i + 1) + '</span>' +
+            '<span class="cl-name">' + escapeHtml(r.species || r.label || '') + '</span>' +
+          '</div>' +
+          '<div class="cl-score">0.00</div>' +
+          '<div class="cl-bar-wrap"><div class="cl-bar"></div></div>';
+        frag.appendChild(row);
+      });
+      bdResultsEl.innerHTML = '';
+      bdResultsEl.appendChild(frag);
+    }
+    const rows = bdResultsEl.querySelectorAll('.cl-row');
+    top.forEach((r, i) => {
+      const row = rows[i];
+      if (!row) return;
+      row.classList.toggle('top', i === 0);
+      const nameEl = row.querySelector('.cl-name');
+      if (nameEl) {
+        nameEl.textContent = r.species || r.label || '';
+        nameEl.title = (r.scientific || '') + ' / ' + (r.label || '');
+      }
+      const scoreEl = row.querySelector('.cl-score');
+      if (scoreEl) scoreEl.textContent = Number(r.score || 0).toFixed(2);
+      const barEl = row.querySelector('.cl-bar');
+      if (barEl) {
+        const pct = Math.max(0, Math.min(100, Number(r.score || 0) * 100));
+        barEl.style.width = pct.toFixed(1) + '%';
+      }
+    });
+  }
+
+  if (bdMsgEl) bdMsgEl.style.display = 'none';
 }
 
 // ===================== 说话人识别面板 =====================
@@ -1131,6 +1313,7 @@ function init() {
   initVadSlider();
   initVoiceVadSwitch();
   initClassifier();
+  initBird();
   initSpeaker();
   initAsr();
   initDenoise();
@@ -1139,6 +1322,7 @@ function init() {
     views.forEach((v) => v.render(s));
     renderRecording(s);
     renderClassifier(s);
+    renderBird(s);
     renderSpeaker(s);
     renderAsr(s);
     renderDenoise(s);

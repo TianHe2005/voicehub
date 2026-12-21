@@ -74,6 +74,23 @@ function initialState() {
     classifierModelReady: false,
     classifierLoadError: '',
 
+    // ---- 鸟叫定位门控 (BirdNET) ----
+    birdEnabled: false,              // 是否只定位鸟叫
+    birdThreshold: 0.25,             // 鸟叫置信度阈值
+    birdInterval: 1,                 // 检测间隔 (s)
+    birdHangover: 4,                 // 命中后保持定位时长 (s)
+    birdActive: false,               // 当前是否处于鸟叫定位门控内
+    birdScore: 0,                    // 最近一次最高鸟叫分数
+    birdSpecies: '',                 // 最近一次最高分物种 (俗名)
+    birdScientific: '',              // 学名
+    birdTop: [],                     // Top 物种 [{species, scientific, score}]
+    birdModelReady: false,
+    birdLoadError: '',
+    birdRuntime: '',
+    birdBufferSeconds: 0,
+    birdInferMs: 0,
+    birdTs: 0,
+
     // ---- 说话人识别 ----
     speakerEnabled: false,           // 是否启用
     speakerInterval: 2,              // 轮询间隔
@@ -202,6 +219,12 @@ class Store {
       s.voiceVadEnabled = !!d.voice_vad_enabled;
     }
 
+    // 鸟叫定位门控状态 (随 frame 同步)
+    if (d.bird_enabled !== undefined) s.birdEnabled = !!d.bird_enabled;
+    if (d.bird_active !== undefined) s.birdActive = !!d.bird_active;
+    if (d.bird_score !== undefined) s.birdScore = Number(d.bird_score) || 0;
+    if (d.bird_species !== undefined) s.birdSpecies = d.bird_species || '';
+
     // 平滑插值方位角 (最短路径)
     s.azDisp = (s.azDisp + angleDiff(s.az, s.azDisp) * DOA_SMOOTH + 360) % 360;
 
@@ -254,6 +277,20 @@ class Store {
     if (d.interval !== undefined) s.classifierInterval = Number(d.interval);
     if (Array.isArray(d.labels) && d.labels.length) s.classifierLabels = d.labels.slice();
     s.classifierEnabled = true;
+    this._notify();
+  }
+
+  /** 处理鸟叫检测实时结果 (type=bird_detection) */
+  applyBirdDetection(d) {
+    const s = this._state;
+    s.birdScore = Number(d.bird_score) || 0;
+    s.birdSpecies = d.species || '';
+    s.birdScientific = d.scientific || '';
+    s.birdTop = Array.isArray(d.top) ? d.top : [];
+    s.birdActive = !!d.active;
+    s.birdInferMs = Number(d.infer_ms) || 0;
+    s.birdTs = Number(d.ts) || 0;
+    if (d.threshold !== undefined) s.birdThreshold = Number(d.threshold);
     this._notify();
   }
 
@@ -416,6 +453,32 @@ class Store {
     this._notify();
   }
 
+  /** 从 REST 结果批量回填鸟叫门控配置 (页面加载时调用) */
+  setBirdConfig(cfg) {
+    if (!cfg) return;
+    const s = this._state;
+    if (cfg.enabled !== undefined) s.birdEnabled = !!cfg.enabled;
+    if (cfg.threshold !== undefined) s.birdThreshold = Number(cfg.threshold);
+    if (cfg.interval !== undefined) s.birdInterval = Number(cfg.interval);
+    if (cfg.hangover !== undefined) s.birdHangover = Number(cfg.hangover);
+    if (cfg.active !== undefined) s.birdActive = !!cfg.active;
+    if (cfg.model_ready !== undefined) s.birdModelReady = !!cfg.model_ready;
+    if (cfg.load_error !== undefined) s.birdLoadError = cfg.load_error || '';
+    if (cfg.runtime !== undefined) s.birdRuntime = cfg.runtime || '';
+    if (cfg.buffer_seconds !== undefined) {
+      s.birdBufferSeconds = Number(cfg.buffer_seconds) || 0;
+    }
+    if (cfg.last && cfg.last.ts) {
+      s.birdScore = Number(cfg.last.bird_score) || 0;
+      s.birdSpecies = cfg.last.species || '';
+      s.birdScientific = cfg.last.scientific || '';
+      s.birdTop = cfg.last.top || [];
+      s.birdInferMs = Number(cfg.last.infer_ms) || 0;
+      s.birdTs = Number(cfg.last.ts) || 0;
+    }
+    this._notify();
+  }
+
   /** 设置录制文件列表 (api 查询后调用) */
   setRecList(files) {
     this._state.recList = files || [];
@@ -434,6 +497,14 @@ class Store {
       classifierLabels: this._state.classifierLabels.slice(),
       classifierModelReady: this._state.classifierModelReady,
       classifierLoadError: this._state.classifierLoadError,
+      // 鸟叫门控配置保留
+      birdEnabled: this._state.birdEnabled,
+      birdThreshold: this._state.birdThreshold,
+      birdInterval: this._state.birdInterval,
+      birdHangover: this._state.birdHangover,
+      birdModelReady: this._state.birdModelReady,
+      birdLoadError: this._state.birdLoadError,
+      birdRuntime: this._state.birdRuntime,
       // 说话人识别配置保留
       speakerEnabled: this._state.speakerEnabled,
       speakerInterval: this._state.speakerInterval,

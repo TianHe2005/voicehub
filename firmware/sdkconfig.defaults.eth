@@ -1,0 +1,28 @@
+# 预设: W5500 SPI-Ethernet 模式
+# 使用方法: 删除 firmware/sdkconfig, 拷贝本文件为 firmware/sdkconfig.defaults
+#   cp firmware/sdkconfig.defaults.eth firmware/sdkconfig.defaults
+# 然后重新执行 idf.py set-target esp32s3 && idf.py build
+
+# ---- 切换到 W5500 ----
+CONFIG_USE_W5500_ETH=y
+
+# ---- ESP-IDF ETH 开关 ----
+CONFIG_ETH_USE_SPI_ETHERNET=y
+CONFIG_ETH_SPI_ETHERNET_W5500=y
+CONFIG_ETH_USE_OPENETH=n
+CONFIG_ETH_SPI_ETHERNET_DM9051=n
+CONFIG_ETH_SPI_ETHERNET_KSZ8851SNL=n
+
+# ---- lwIP ----
+CONFIG_LWIP_NETIF_API=y
+CONFIG_LWIP_DHCP=y
+CONFIG_LWIP_AUTOIP=y
+CONFIG_LWIP_HOSTNAME="voice-s3"
+
+# ---- 任务栈/缓冲 ----
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768
+CONFIG_LWIP_TCP_WND_DEFAULT=32768
+
+# WiFi 关了省内存 (可选, 留着也没事)
+# CONFIG_ESP_WIFI_ENABLED=n
