@@ -1,0 +1,35 @@
+===============================================
+ ESP32-S3 方形 4 麦阵列 (边长 25mm) 板载定位固件 (s3_4mic_array) 烧录说明
+===============================================
+芯片: ESP32-S3
+Flash: 2MB
+编译日期: 2026-12-22
+项目: s3_4mic_array (单片 ES7210 4 麦, 板载 GCC-PHAT 算角度 + 串口输出)
+阵列: 方形边长 25mm, 四麦在四角, 麦角 45/135/225/315°, K = c/(fs·2R) ≈ 0.2021
+
+【方式 A】单文件烧录 (推荐, 用 Flash Download Tool)
+--------------------------------------------------
+  文件: s3_4mic_array_factory.bin
+  地址: 0x0
+  设置: SPI SPEED=80MHz, SPI MODE=DIO, FLASH SIZE=2MB, DoNotChgBin=ON
+
+【方式 B】分文件烧录
+--------------------------------------------------
+  0x0     bootloader.bin
+  0x8000  partition-table.bin
+  0x10000 s3_4mic_array.bin
+  设置: SPI SPEED=80MHz, SPI MODE=DIO, FLASH SIZE=2MB, DoNotChgBin=ON
+
+【串口日志 / 定位结果输出】
+--------------------------------------------------
+  主控制台: UART0, 波特率 115200
+  同时开启 USB Serial/JTAG (GPIO19/20) 二级控制台, 插 USB 线也能看
+  定位命中后每 250ms 打印一行:
+    I (12345) s3_4mic: DOA   42.7 SNR   7.3dB conf 0.41 time:00:01:23:456
+
+【Python esptool 命令行烧录】
+--------------------------------------------------
+  python -m esptool --chip esp32s3 -p COMx -b 460800 --before default_reset --after hard_reset write_flash --flash_mode dio --flash_size 2MB --flash_freq 80m 0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 s3_4mic_array.bin
+
+或直接刷 factory 合并包:
+  python -m esptool --chip esp32s3 -p COMx -b 460800 write_flash 0x0 s3_4mic_array_factory.bin

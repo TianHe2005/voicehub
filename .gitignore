@@ -68,6 +68,12 @@ p4_7mic_array/sdkconfig.old
 p4_7mic_array/dependencies.lock
 p4_7mic_array/managed_components/
 
+s3_4mic_array/build/
+s3_4mic_array/sdkconfig
+s3_4mic_array/sdkconfig.old
+s3_4mic_array/dependencies.lock
+s3_4mic_array/managed_components/
+
 # CMake generated
 CMakeCache.txt
 CMakeFiles/
@@ -102,6 +108,7 @@ server/server.log
 
 # ===== Flash package zips =====
 *_flash_package.zip
+/*.zip
 
 # ===== Video production artifacts (root-level) =====
 视频/

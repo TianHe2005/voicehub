@@ -1,0 +1,12 @@
+# 此文件在 sdkconfig 首次生成(或删除旧 sdkconfig 后重新编译)时生效
+# 目标芯片: ESP32-S3 (也可执行 idf.py set-target esp32s3)
+CONFIG_IDF_TARGET="esp32s3"
+
+# 主任务栈加大 (I2S + ES7210 双阶段初始化)
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+# S3 主频 240MHz (默认即开启, 显式声明便于 GCC-PHAT 实时解算)
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# 日志同时可从 USB Serial/JTAG 口查看 (S3 板载 USB 口)
+CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
