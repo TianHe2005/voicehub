@@ -4,17 +4,17 @@
  */
 /**
  * @file localizer.c
- * @brief 方形 4 麦 (边长 25mm) GCC-PHAT 声源定位实现 (ESP32-S3, 纯 C + libm)
+ * @brief 方形 4 麦 (边长 40mm) GCC-PHAT 声源定位实现 (ESP32-S3, 纯 C + libm)
  *
  * 算法与 server/core/localizer.py 对齐, 仅按方形阵几何做了推广:
  *   1. 4096 样本 Hann 窗 (win_frames=4 x 1024) -> NFFT 8192 (零填充)
  *   2. GCC-PHAT: G = X1·conj(X2), G/|G|, 逆变换 -> 互相关, 全带宽 (server 无带通)
  *   3. 两对对置麦 (方形对角线): (MIC1,MIC3) 轴线 45°, (MIC2,MIC4) 轴线 135°
  *      lag>0 = 前者比后者晚到 lag 样本
- *   4. 投影 proj_i = cos(θ - 轴线_i) = -K·lag_i, K = c/(fs·2R), 2R = 对角 35.36mm
+ *   4. 投影 proj_i = cos(θ - 轴线_i) = -K·lag_i, K = c/(fs·2R), 2R = 对角 56.57mm
  *      cosθ = Σ proj_i·cos(轴线_i), sinθ = Σ proj_i·sin(轴线_i) -> θ = atan2
  *      (轴线为 0°/90° 时正好退化为 server 的 cos=-K·lag_x, sin=-K·lag_y)
- *   5. 亚样本: |cc| 三点抛物线插值, 25mm 小阵列整样本量化误差 ±12° -> ~1°
+ *   5. 亚样本: |cc| 三点抛物线插值 (整样本量化误差 ±7° -> ~1°)
  *   6. VAD: 窗口能量 > 噪底 + 4dB 触发, 15 窗 hangover, 开机 20 窗标定噪底
  *   7. conf = min(1, (prom-1)/2) (prom > 1.3 才算清晰)
  *
@@ -46,11 +46,11 @@ static const char *TAG = "localizer";
 #define FFT_M               (NFFT / 2)
 #define FFT_BITS            (12)
 
-/* MAX_LAG: 最大声程差 = 对角 2R = 35.36mm -> 2R/c*fs = 4.95 样本, +4 余量 = 8 */
+/* MAX_LAG: 最大声程差 = 对角 2R = 56.57mm -> 2R/c*fs = 7.92 样本, +4 余量 = 11 */
 #define MAX_LAG             ((int)(2.0f * BSP_MIC_RADIUS_M / BSP_SOUND_SPEED_MPS \
                                    * BSP_SAMPLE_RATE) + 4)
 
-/* K: c/(fs·2R) = 343/(48000*0.0353553) ≈ 0.2021 (1 样本 lag 对应的 cos 步长) */
+/* K: c/(fs·2R) = 343/(48000*0.0565685) ≈ 0.1263 (1 样本 lag 对应的 cos 步长) */
 #define K_XY                (BSP_SOUND_SPEED_MPS / (BSP_SAMPLE_RATE * 2.0f * BSP_MIC_RADIUS_M))
 
 /* ===================== VAD / 置信度参数 (对齐 server) ===================== */
@@ -277,17 +277,19 @@ static void gcc_phat(int ch_a, int ch_b, int head, float *lag_out, float *prom_o
     *prom_out = y0 / (second + 1e-12f);
 }
 
-/* ===================== 窗口能量 (对齐 server: 4 麦平均) ===================== */
+/* ===================== 窗口能量 (对齐 server: 4 麦平均) =====================
+ * 用 float 累加: ESP32-S3 只有单精度 FPU, double 走软件实现会慢一个量级 */
 static float window_energy_db(int head)
 {
-    double sum = 0.0;
+    float sum = 0.0f;
     for (int c = 0; c < BSP_CHANNELS; c++) {
+        const int16_t *ring = s_ring[c];
         for (int t = 0; t < WIN_N; t++) {
-            float v = s_ring[c][(head + t) & (WIN_N - 1)] / 32768.0f;
-            sum += (double)v * v;
+            float v = ring[(head + t) & (WIN_N - 1)] * (1.0f / 32768.0f);
+            sum += v * v;
         }
     }
-    return 10.0f * log10f((float)(sum / (BSP_CHANNELS * WIN_N)) + 1e-12f);
+    return 10.0f * log10f(sum / (BSP_CHANNELS * WIN_N) + 1e-12f);
 }
 
 /* ===================== 单窗解算 (对齐 server ingest_frame) ===================== */
@@ -421,13 +423,13 @@ void localizer_init(void)
 void localizer_push_frame(const int16_t *pcm)
 {
     for (int c = 0; c < BSP_CHANNELS; c++) {
-        double sum = 0.0;
+        float sum = 0.0f;
         for (int n = 0; n < BSP_FRAME_SAMPLES; n++) {
-            float v = pcm[n * BSP_CHANNELS + c] / 32768.0f;
-            sum += (double)v * v;
+            float v = pcm[n * BSP_CHANNELS + c] * (1.0f / 32768.0f);
+            sum += v * v;
         }
         s_res.levels_db[c] =
-            10.0f * log10f((float)(sum / BSP_FRAME_SAMPLES) + 1e-12f);
+            10.0f * log10f(sum / BSP_FRAME_SAMPLES + 1e-12f);
     }
 
     for (int n = 0; n < BSP_FRAME_SAMPLES; n++) {

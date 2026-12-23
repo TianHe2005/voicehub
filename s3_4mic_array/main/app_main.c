@@ -14,14 +14,13 @@
  *   串口打印格式与 s3_7mic_array 一致:
  *     DOA  123.4 SNR   6.2dB conf 0.42 time:00:01:23:456
  *
- * slot -> 逻辑通道映射 (与旧 4 麦板实测一致):
- *   slot0 -> MIC1(0°)   slot1 -> MIC3(180°)
- *   slot2 -> MIC2(90°)  slot3 -> MIC4(270°)
+ * slot -> 逻辑通道: slot1/slot2 交叉 (slot1=MIC3, slot2=MIC2), 与参考工程一致
  */
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <assert.h>
+#include <math.h>
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
@@ -48,6 +47,38 @@ static esp_codec_dev_handle_t    s_codec;
 /* 采集缓冲 (静态分配): 一帧 = 1024 样本 x 4 通道 */
 static int16_t s_rxbuf[BSP_CHANNELS * BSP_FRAME_SAMPLES];
 static int16_t s_pcm[BSP_CHANNELS * BSP_FRAME_SAMPLES];
+
+/* slot -> 逻辑通道重映射 (与 i2s_es7210_tdm 参考工程一致):
+ * 硬件实际 slot1=MIC3, slot2=MIC2, 需要交叉
+ *   ch0(MIC1) <- slot0   ch1(MIC2) <- slot2
+ *   ch2(MIC3) <- slot1   ch3(MIC4) <- slot3 */
+static void remap_frame(void)
+{
+    for (int n = 0; n < BSP_FRAME_SAMPLES; n++) {
+        const int16_t *in = &s_rxbuf[n * BSP_CHANNELS];
+        int16_t *o = &s_pcm[n * BSP_CHANNELS];
+        o[0] = in[0];
+        o[1] = in[2];
+        o[2] = in[1];
+        o[3] = in[3];
+    }
+}
+
+/* ES7210 关键寄存器回读 (参考工程同款诊断, 用于确认驱动配置是否生效) */
+static void es7210_reg_dump(void)
+{
+    static const int regs[] = { 0x00, 0x01, 0x02, 0x06, 0x07, 0x08, 0x0A, 0x0B,
+                                0x11, 0x12, 0x13, 0x14, 0x15,
+                                0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x4B, 0x4C };
+    for (int i = 0; i < (int)(sizeof(regs) / sizeof(regs[0])); i++) {
+        int v = 0;
+        if (esp_codec_dev_read_reg(s_codec, regs[i], &v) == ESP_CODEC_DEV_OK) {
+            ESP_LOGI(TAG, "ES7210 reg 0x%02X = 0x%02X", regs[i], v & 0xFF);
+        } else {
+            ESP_LOGE(TAG, "ES7210 reg 0x%02X read FAIL", regs[i]);
+        }
+    }
+}
 
 /* 把 esp_timer 微秒时间戳格式化成 HH:MM:SS:mmm (boot 以来的时间) */
 static void fmt_time(char *buf, size_t buflen)
@@ -160,21 +191,99 @@ static int es7210_read_reg_direct(i2c_master_bus_handle_t bus, uint8_t reg)
     return (err == ESP_OK) ? (int)v : -1;
 }
 
-/* TDM-X1 / CH_NUM=4 / slot0-3 使能, 沿用旧 4 麦板已调通值 */
-static void es7210_force_tdm_regs(i2c_master_bus_handle_t bus, const char *when)
+/* 启动自检: 逐个寄存器预设试探, 选出 4 个 slot 全部有数据的配置
+ * 背景: 0x13=ADC_AUTOMUTE / 0x14=ADC34_MUTERANGE / 0x15=ADC12_MUTERANGE,
+ *       写错会把 MIC3/MIC4 静音 (实测只剩 2 路有数据), 所以默认用驱动配置不额外写 */
+typedef struct {
+    const char *name;
+    int         n;
+    uint8_t     reg[4];
+    uint8_t     val[4];
+} slot_preset_t;
+
+static const slot_preset_t s_slot_presets[] = {
+    { "驱动默认(不写寄存器)",              0, {0},                              {0} },
+    { "0x13/0x14/0x15=0 (关自动静音)",     3, {0x13, 0x14, 0x15, 0},            {0x00, 0x00, 0x00, 0} },
+    { "0x12=2 + 0x13/0x14/0x15=0",         4, {0x12, 0x13, 0x14, 0x15},         {0x02, 0x00, 0x00, 0x00} },
+    { "旧强制值 0x12=2 0x13=3 0x14=0F",    4, {0x12, 0x13, 0x14, 0x15},         {0x02, 0x03, 0x0F, 0x00} },
+};
+
+#define PROBE_FRAMES   (8)
+#define PROBE_ALIVE_DB (-90.0f)
+
+/* 两个 slot 之间的归一化相关 (判断是否其实是同一路数据) */
+static float slot_corr(const int16_t *buf, int a, int b)
 {
-    ESP_ERROR_CHECK(es7210_write_reg_direct(bus, 0x12, 0x02));
-    ESP_ERROR_CHECK(es7210_write_reg_direct(bus, 0x13, 0x03));
-    ESP_ERROR_CHECK(es7210_write_reg_direct(bus, 0x14, 0x0F));
-    ESP_ERROR_CHECK(es7210_write_reg_direct(bus, 0x15, 0x00));
-    ESP_LOGI(TAG, "%s 强制写 ES7210 0x12~0x15 (TDM-X1/4ch/slot使能)", when);
+    double sab = 0.0, saa = 0.0, sbb = 0.0;
+    for (int n = 0; n < BSP_FRAME_SAMPLES; n++) {
+        double x = buf[n * BSP_CHANNELS + a];
+        double y = buf[n * BSP_CHANNELS + b];
+        sab += x * y;
+        saa += x * x;
+        sbb += y * y;
+    }
+    double d = sqrt(saa * sbb);
+    return (d > 0.0) ? (float)(sab / d) : 0.0f;
+}
+
+static int probe_slots(i2c_master_bus_handle_t bus)
+{
+    const int n_presets = (int)(sizeof(s_slot_presets) / sizeof(s_slot_presets[0]));
+
+    for (int p = 0; p < n_presets; p++) {
+        const slot_preset_t *ps = &s_slot_presets[p];
+        for (int i = 0; i < ps->n; i++) {
+            ESP_ERROR_CHECK(es7210_write_reg_direct(bus, ps->reg[i], ps->val[i]));
+        }
+        vTaskDelay(pdMS_TO_TICKS(60));   /* 等 ADC 稳定 */
+
+        ESP_LOGI(TAG, "PROBE[%d] %s -> 0x12=%d 0x13=%d 0x14=%d 0x15=%d",
+                 p, ps->name,
+                 es7210_read_reg_direct(bus, 0x12), es7210_read_reg_direct(bus, 0x13),
+                 es7210_read_reg_direct(bus, 0x14), es7210_read_reg_direct(bus, 0x15));
+
+        double e[4] = { 0.0, 0.0, 0.0, 0.0 };
+        int got_frames = 0;
+        for (int f = 0; f < PROBE_FRAMES; f++) {
+            size_t got = 0;
+            if (i2s_channel_read(s_rx_chan, s_rxbuf, sizeof(s_rxbuf), &got,
+                                 pdMS_TO_TICKS(500)) != ESP_OK || got != sizeof(s_rxbuf)) {
+                break;
+            }
+            got_frames++;
+            for (int n = 0; n < BSP_FRAME_SAMPLES; n++) {
+                for (int c = 0; c < BSP_CHANNELS; c++) {
+                    double v = s_rxbuf[n * BSP_CHANNELS + c] / 32768.0;
+                    e[c] += v * v;
+                }
+            }
+        }
+
+        float db[4];
+        int alive = 0;
+        for (int c = 0; c < BSP_CHANNELS; c++) {
+            db[c] = 10.0f * log10f((float)(e[c] / (PROBE_FRAMES * BSP_FRAME_SAMPLES)) + 1e-12f);
+            if (db[c] > PROBE_ALIVE_DB) alive++;
+        }
+
+        ESP_LOGI(TAG, "PROBE[%d] %s frames=%d alive=%d slot=%.0f/%.0f/%.0f/%.0f "
+                      "corr01=%.2f corr02=%.2f corr03=%.2f",
+                 p, ps->name, got_frames, alive, db[0], db[1], db[2], db[3],
+                 slot_corr(s_rxbuf, 0, 1), slot_corr(s_rxbuf, 0, 2), slot_corr(s_rxbuf, 0, 3));
+
+        if (alive == BSP_CHANNELS) {
+            ESP_LOGI(TAG, "PROBE: 选用预设[%d] %s", p, ps->name);
+            return p;
+        }
+    }
+    ESP_LOGW(TAG, "PROBE: 没有预设能让 4 个 slot 全部有数据, 沿用最后一个预设, 请看上面 slot 电平");
+    return -1;
 }
 
 static void es7210_codec_init(i2c_master_bus_handle_t bus)
 {
-    /* 必须在 codec_new 之前写, 与旧 4 麦固件一致 */
-    es7210_force_tdm_regs(bus, "驱动初始化前");
-
+    /* 不在驱动之前写寄存器: es7210_open() 内部会 reset, 手写值会被清掉
+     * (与 firmware-uart 一致), TDM/通道/采样率全部交给驱动配置 */
     audio_codec_i2c_cfg_t i2c_cfg = {
         .port = BSP_I2C_PORT,
         .addr = BSP_ES7210_I2C_ADDR,
@@ -240,33 +349,8 @@ static void es7210_codec_init(i2c_master_bus_handle_t bus)
         abort();
     }
 
-    /* open/set_fs 过程中的复位可能把 0x12~0x15 清掉, 读回校验, 不一致就补写 */
-    int r12 = es7210_read_reg_direct(bus, 0x12);
-    int r13 = es7210_read_reg_direct(bus, 0x13);
-    int r14 = es7210_read_reg_direct(bus, 0x14);
-    int r15 = es7210_read_reg_direct(bus, 0x15);
-    ESP_LOGI(TAG, "ES7210 回读 0x12=%d 0x13=%d 0x14=%d 0x15=%d", r12, r13, r14, r15);
-    if (r12 != 0x02 || r13 != 0x03 || r14 != 0x0F) {
-        es7210_force_tdm_regs(bus, "回读不一致, 重新");
-    }
-
     ESP_LOGI(TAG, "ES7210 就绪: 0x%02X, 4ch x %dHz x %dbit, 增益 %ddB",
              BSP_ES7210_I2C_ADDR, BSP_SAMPLE_RATE, BSP_BITS, BSP_MIC_GAIN_DB);
-}
-
-/* ===================== slot -> 逻辑通道重映射 ===================== */
-/* 旧 4 麦板实测 slot1/slot2 与 MIC2/MIC3 交叉, 这里统一修正为
- * 逻辑顺序 MIC1(0°) MIC2(90°) MIC3(180°) MIC4(270°) */
-static void remap_frame(void)
-{
-    for (int n = 0; n < BSP_FRAME_SAMPLES; n++) {
-        const int16_t *in = &s_rxbuf[n * BSP_CHANNELS];
-        int16_t *o = &s_pcm[n * BSP_CHANNELS];
-        o[0] = in[0];   /* MIC1   0°  <- slot0 */
-        o[1] = in[2];   /* MIC2  90°  <- slot2 */
-        o[2] = in[1];   /* MIC3 180°  <- slot1 */
-        o[3] = in[3];   /* MIC4 270°  <- slot3 */
-    }
 }
 
 static bool frame_all_dead(const int16_t *buf, size_t n)
@@ -385,6 +469,8 @@ static void app_task(void *arg)
     i2c_master_bus_handle_t bus = i2c_init();
     i2c_scan_bus(bus);
     es7210_codec_init(bus);
+    es7210_reg_dump();        /* 回读关键寄存器, 确认驱动配置生效 */
+    probe_slots(bus);          /* 选出 4 个 slot 都有数据的寄存器配置 */
     localizer_init();
 
     xTaskCreatePinnedToCore(capture_task, "cap", 8192,  NULL, 10, NULL, 1);
